@@ -240,6 +240,11 @@ func encodePayload(msg SessionMessage) ([]byte, error) {
 	case OutputMsg:
 		return m, nil
 	case AttachedMsg:
+		// Checked before allocating: with the flags byte, a replay of
+		// MaxFramePayload bytes is already one byte too many.
+		if len(m.Replay) >= MaxFramePayload {
+			return nil, fmt.Errorf("%w: attached replay is %d bytes, max %d", ErrFrameTooLarge, len(m.Replay), MaxFramePayload-1)
+		}
 		p := make([]byte, 1+len(m.Replay))
 		if m.AltScreen {
 			p[0] = 1
