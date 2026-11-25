@@ -18,11 +18,22 @@ import (
 // TestMain), for the one test that runs a real host process.
 const testSessionHostEnv = "B3TTY_TEST_SESSION_HOST"
 
+// testSocketDir holds the sockets of hosts that tests start without a
+// *testing.T at hand (newTestTerminalServer's).
+var testSocketDir string
+
 func TestMain(m *testing.M) {
 	if os.Getenv(testSessionHostEnv) == "1" {
 		os.Exit(RunSessionHostProcess())
 	}
-	os.Exit(m.Run())
+	dir, err := os.MkdirTemp("", "b3s")
+	if err != nil {
+		panic(err)
+	}
+	testSocketDir = dir
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
 }
 
 const hostWait = 5 * time.Second

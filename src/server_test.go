@@ -97,6 +97,12 @@ func newTestTerminalServer() *TerminalServer {
 		// connection (terminalHandler) panics with "assignment to entry in
 		// nil map".
 		WSClients: make(map[*websocket.Conn]*wsClient),
+		// Hosts run in-process (spawnInProcessHost) to keep handler tests
+		// fast under -race; one end-to-end test spawns a real host.
+		Sessions: NewSessionManager(SessionManagerOptions{
+			Spawn:        spawnInProcessHost,
+			CommandSleep: func(time.Duration) {},
+		}),
 	}
 }
 

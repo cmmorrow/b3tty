@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -340,4 +341,67 @@ func TestLogFirstSessionTiming(t *testing.T) {
 
 		assert.Equal(t, 1, strings.Count(logged, "websocket+pty established"))
 	})
+}
+
+// ---------------------------------------------------------------------------
+// End to end, with a real session host process
+// ---------------------------------------------------------------------------
+
+func TestTerminalHandlerRealHost(t *testing.T) {
+	ts := newTestTerminalServer()
+	ts.Profiles["default"] = Profile{Shell: "/bin/sh"}
+	ts.Sessions = newTestManager(t, realHostSpawner(t))
+	wsURL := newWSTestServer(t, ts)
+	conn, ch, _, err := dialAndRead(t, wsURL, nil)
+	require.NoError(t, err)
+
+	require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte("echo e2e-$((40+2))\n")))
+	out := readUntilContains(ch, "e2e-42", hostWait)
+	require.Contains(t, out, "e2e-42")
+
+	list := ts.Sessions.List()
+	require.Len(t, list, 1)
+	assert.Equal(t, SessionQuick, list[0].Mode)
+	assert.False(t, list[0].InProcess)
+	pid := list[0].PID
+	require.NotEqual(t, os.Getpid(), pid, "the shell runs in a host process")
+	assert.False(t, processGone(pid))
+
+	require.NoError(t, conn.Close())
+	require.Eventually(t, func() bool { return processGone(pid) }, hostWait, 10*time.Millisecond,
+		"closing the WebSocket ends the host process")
+	require.Eventually(t, func() bool { return len(ts.Sessions.List()) == 0 }, hostWait, 10*time.Millisecond)
+	_, err = os.Stat(list[0].Socket)
+	assert.ErrorIs(t, err, os.ErrNotExist, "the host removed its socket")
+}
+
+func TestTerminalHandlerTakeover(t *testing.T) {
+	ts := newCatTestServer()
+	wsURL := newWSTestServer(t, ts)
+	_, ch, _, err := dialAndRead(t, wsURL, nil)
+	require.NoError(t, err)
+	var id string
+	require.Eventually(t, func() bool {
+		list := ts.Sessions.List()
+		if len(list) == 1 && list[0].ClientID != "" {
+			id = list[0].ID
+			return true
+		}
+		return false
+	}, hostWait, 10*time.Millisecond)
+
+	// Another client takes the session over: the first WebSocket closes,
+	// and the session keeps running.
+	var other collector
+	_, err = ts.Sessions.Attach(id, "other", &other, nil)
+	require.NoError(t, err)
+	readUntilContains(ch, "\x00never", hostWait) // returns once ch closes
+	_, ok := <-ch
+	assert.False(t, ok, "the displaced WebSocket is closed")
+	sess, _, found := ts.Sessions.Get(id)
+	require.True(t, found, "a taken-over session is not killed")
+	_, err = sess.Write([]byte("stillalive\n"))
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return strings.Contains(other.String(), "stillalive") }, hostWait, 5*time.Millisecond)
+	require.NoError(t, sess.Kill())
 }

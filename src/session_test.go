@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/creack/pty"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -192,6 +193,17 @@ func TestLocalSession(t *testing.T) {
 	t.Run("resize succeeds while running", func(t *testing.T) {
 		s := startSession(t, SessionQuick, "cat")
 		assert.NoError(t, s.Resize(100, 40))
+		size, err := pty.GetsizeFull(s.ptmx)
+		require.NoError(t, err)
+		assert.Equal(t, uint16(100), size.Cols)
+		assert.Equal(t, uint16(40), size.Rows)
+	})
+
+	t.Run("resize racing a kill is safe", func(t *testing.T) {
+		s := startSession(t, SessionQuick, "cat")
+		go func() { _ = s.Kill() }()
+		_ = s.Resize(90, 30) // may fail once the pty is closed; must not race
+		waitDone(t, s)
 	})
 }
 

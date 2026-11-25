@@ -74,15 +74,53 @@ func (ts *TerminalServer) logFirstSessionTiming() {
 }
 
 // wsOutput is a Session's output target: it sends each chunk to the
-// WebSocket as a binary message. failed is closed on the first write error,
-// after which the session detaches it.
+// WebSocket as a binary message. Output that arrives before start is held
+// back, so live output can't overtake the replay start sends first. failed
+// is closed on the first write error, after which the session detaches it.
 type wsOutput struct {
 	client   *wsClient
 	failed   chan struct{}
 	failOnce sync.Once
+
+	mu      sync.Mutex // guards started and pending, and orders writes
+	started bool
+	pending []byte
+}
+
+func newWSOutput(client *wsClient) *wsOutput {
+	return &wsOutput{client: client, failed: make(chan struct{})}
+}
+
+// start sends the replay, then any output held back, then lets output
+// through.
+func (o *wsOutput) start(replay []byte) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.started = true
+	for _, p := range [][]byte{replay, o.pending} {
+		if len(p) > 0 {
+			if err := o.send(p); err != nil {
+				break
+			}
+		}
+	}
+	o.pending = nil
 }
 
 func (o *wsOutput) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !o.started {
+		o.pending = append(o.pending, p...)
+		return len(p), nil
+	}
+	if err := o.send(p); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (o *wsOutput) send(p []byte) error {
 	o.client.mu.Lock()
 	o.client.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	err := o.client.conn.WriteMessage(websocket.BinaryMessage, p)
@@ -90,13 +128,13 @@ func (o *wsOutput) Write(p []byte) (int, error) {
 	if err != nil {
 		Errorf("write from pty: %v", err)
 		o.failOnce.Do(func() { close(o.failed) })
-		return 0, err
 	}
-	return len(p), nil
+	return err
 }
 
 // terminalHandler upgrades the HTTP connection to a WebSocket and bridges it
-// to a new quick Session running the active profile's shell, under a pty
+// to a new quick Session (from ts.Sessions, normally in a session host
+// process) running the active profile's shell, under a pty
 // sized to the "cols"/"rows" query parameters of the /ws request (falling
 // back to DEFAULT_COLS/DEFAULT_ROWS via parseSizeParams when absent).
 // Session output goes to the WebSocket through wsOutput; a goroutine
@@ -135,34 +173,56 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 	orgCols, orgRows := parseSizeParams(r.URL.Query())
 
 	ts.StateMu.RLock()
-	profile := ts.Profiles[ts.ProfileName]
+	profileName := ts.ProfileName
+	profile := ts.Profiles[profileName]
 	ts.StateMu.RUnlock()
 
-	var sess Session
-	sess, err = newLocalSession(SessionOptions{
-		Mode:         SessionQuick,
-		Profile:      profile,
-		Cols:         orgCols,
-		Rows:         orgRows,
-		CommandSleep: ts.CommandSleep,
+	spawnStart := time.Now()
+	info, sess, err := ts.Sessions.Create(NewSessionOptions{
+		Mode:        SessionQuick,
+		ProfileName: profileName,
+		Profile:     profile,
+		Cols:        orgCols,
+		Rows:        orgRows,
 	})
 	if err != nil {
-		Errorf("%v", err)
+		Errorf("start session: %v", err)
 		return
 	}
-	ts.logFirstSessionTiming()
-	// Every session is quick for now, so it ends with its WebSocket.
-	defer func() { _ = sess.Kill() }()
+	// takenOver is closed if another client attaches to the session. That
+	// can't happen to a quick session yet; when it does, the session lives
+	// on with the other client, so this handler must not kill it.
+	takenOver := make(chan struct{})
+	var takeoverOnce sync.Once
+	defer func() {
+		select {
+		case <-takenOver:
+		default:
+			// Every session is quick for now, so it ends with its WebSocket.
+			_ = sess.Kill()
+		}
+	}()
 
-	out := &wsOutput{client: client, failed: make(chan struct{})}
-	replay, err := sess.Attach(out)
+	clientID, err := newSessionID()
+	if err != nil {
+		Errorf("client id: %v", err)
+		return
+	}
+	out := newWSOutput(client)
+	replay, err := ts.Sessions.Attach(info.ID, clientID, out, func() {
+		takeoverOnce.Do(func() { close(takenOver) })
+	})
 	if err != nil {
 		Errorf("attach session: %v", err)
 		return
 	}
-	if len(replay) > 0 {
-		_, _ = out.Write(replay)
+	out.start(replay)
+	where := "session host"
+	if info.InProcess {
+		where = "in-process session"
 	}
+	Debugf("session %s: %s started and attached in %dms", info.ID, where, time.Since(spawnStart).Milliseconds())
+	ts.logFirstSessionTiming()
 
 	// done is closed just before the handler closes the WebSocket on its
 	// own (the session ended, or writing to the WebSocket failed). This
@@ -177,8 +237,10 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 			if err != nil {
 				select {
 				case <-done:
-					// ws.Close() was called by us after the session ended — not an error.
+					// ws.Close() was called by us after the session ended or
+					// was taken over — not an error, and not ours to kill.
 					Warn("websocket closed after terminal session ended")
+					return
 				default:
 					switch err.(type) {
 					case *websocket.CloseError:
@@ -229,6 +291,7 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 	case <-sess.Done():
 	case <-out.failed:
 		_ = sess.Kill()
+	case <-takenOver:
 	}
 	close(done)
 }

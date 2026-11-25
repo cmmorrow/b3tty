@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/creack/pty"
 )
@@ -151,7 +153,28 @@ func (s *localSession) ID() string { return s.id }
 func (s *localSession) Write(p []byte) (int, error) { return s.ptmx.Write(p) }
 
 func (s *localSession) Resize(cols, rows uint16) error {
-	return pty.Setsize(s.ptmx, &pty.Winsize{Cols: cols, Rows: rows})
+	return setWinsize(s.ptmx, cols, rows)
+}
+
+// setWinsize is pty.Setsize without File.Fd, which reads the descriptor
+// unsynchronized and so races with a concurrent Close (Kill). The ioctl
+// runs under the file's own reference instead.
+func setWinsize(f *os.File, cols, rows uint16) error {
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return err
+	}
+	ws := pty.Winsize{Rows: rows, Cols: cols}
+	var errno syscall.Errno
+	if err := rc.Control(func(fd uintptr) {
+		_, _, errno = syscall.Syscall(syscall.SYS_IOCTL, fd, syscall.TIOCSWINSZ, uintptr(unsafe.Pointer(&ws)))
+	}); err != nil {
+		return err
+	}
+	if errno != 0 {
+		return errno
+	}
+	return nil
 }
 
 func (s *localSession) Attach(w io.Writer) ([]byte, error) {
