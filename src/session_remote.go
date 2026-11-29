@@ -40,6 +40,7 @@ type RemoteSession struct {
 
 	done     chan struct{}
 	exitCode int
+	exited   bool // the host sent exited; set before done is closed
 }
 
 // remoteAttach is an Attach waiting for the host's attached reply.
@@ -59,11 +60,17 @@ type remoteAttachReply struct {
 // connection is closed, since the two can't talk, so such a host can only
 // be killed by pid.
 func DialRemoteSession(socket string) (*RemoteSession, HelloReplyMsg, error) {
-	conn, err := net.DialTimeout("unix", socket, SESSION_HOST_START_TIMEOUT)
+	return dialRemoteSession(socket, SESSION_HOST_START_TIMEOUT)
+}
+
+// dialRemoteSession is DialRemoteSession with a timeout for the connect
+// and the hello together.
+func dialRemoteSession(socket string, timeout time.Duration) (*RemoteSession, HelloReplyMsg, error) {
+	conn, err := net.DialTimeout("unix", socket, timeout)
 	if err != nil {
 		return nil, HelloReplyMsg{}, err
 	}
-	_ = conn.SetDeadline(time.Now().Add(SESSION_HOST_START_TIMEOUT))
+	_ = conn.SetDeadline(time.Now().Add(timeout))
 	hello, err := SessionHandshake(NewSessionEncoder(conn), NewSessionDecoder(conn))
 	if err != nil {
 		_ = conn.Close()
@@ -212,6 +219,13 @@ func (s *RemoteSession) ExitCode() int {
 	}
 }
 
+// gotExited reports whether the host said the session ended, as opposed to
+// the connection dropping. It is valid only after Done is closed.
+func (s *RemoteSession) gotExited() bool {
+	<-s.done
+	return s.exited
+}
+
 func (s *RemoteSession) readLoop() {
 	dec := NewSessionDecoder(s.conn)
 	exited := false
@@ -237,6 +251,7 @@ func (s *RemoteSession) readLoop() {
 			s.mu.Unlock()
 		case ExitedMsg:
 			s.exitCode = m.Code
+			s.exited = true
 			exited = true
 		case ErrorMsg:
 			if strings.HasPrefix(m.Message, "attach:") && s.failPending(errors.New(m.Message)) {
@@ -253,10 +268,8 @@ func (s *RemoteSession) readLoop() {
 	s.out = nil
 	s.mu.Unlock()
 	s.failPending(fmt.Errorf("session %s: %w", s.id, os.ErrClosed))
-	switch {
-	case exited:
-		Info("terminal session closed")
-	case !closing:
+	// The manager logs a session that ended (SessionManager.watch).
+	if !exited && !closing {
 		Warnf("session %s: lost the connection to its host", s.id)
 	}
 	close(s.done)

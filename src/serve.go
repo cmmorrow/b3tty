@@ -240,15 +240,27 @@ func (ts *TerminalServer) newMux() *http.ServeMux {
 func Serve(ts *TerminalServer, shouldOpenBrowser bool, useTLS bool) {
 	ts.WSClients = make(map[*websocket.Conn]*wsClient)
 	if ts.Sessions == nil {
-		ts.Sessions = NewSessionManager(SessionManagerOptions{CommandSleep: ts.CommandSleep})
+		registry, err := SessionRegistryDir()
+		if err != nil {
+			Warnf("no session registry: %v", err)
+		}
+		ts.Sessions = NewSessionManager(SessionManagerOptions{RegistryDir: registry, CommandSleep: ts.CommandSleep})
 	}
 	Debug("starting b3tty server....")
 	// Compress the embedded assets now rather than on the first request.
 	compressedAssets()
 	compressedDistAssets()
 
-	if existing, err := ReadLockFile(); err == nil && existing != nil {
+	existing, err := ReadLockFile()
+	if err == nil && existing != nil {
 		Warnf("lock file found: another b3tty instance may already be running on port %d (pid %d)", existing.Port, existing.PID)
+	}
+	// Reconnect to the sessions a previous server left running, unless
+	// another server still has them: the scan ends quick sessions.
+	if err == nil && existing != nil && existing.PID != os.Getpid() && processAlive(existing.PID) {
+		Warnf("not scanning the session registry: pid %d, from the lock file, is still running", existing.PID)
+	} else {
+		ts.Sessions.ScanRegistry()
 	}
 
 	protocol := ts.Server.URL.Scheme
@@ -293,7 +305,6 @@ func Serve(ts *TerminalServer, shouldOpenBrowser bool, useTLS bool) {
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 
-	var err error
 	serverErr := make(chan error, 1)
 	go func() {
 		Debugf("use TLS: %v", useTLS)

@@ -56,7 +56,7 @@ type SessionHostSpec struct {
 type SessionHostSpawnOptions struct {
 	// Executable defaults to os.Executable().
 	Executable string
-	// Args defaults to {"session-host"}.
+	// Args defaults to {"session-host"}. "--id <id>" is always appended.
 	Args []string
 	// Env is the host's environment; nil means the server's own.
 	Env []string
@@ -111,6 +111,10 @@ func SpawnSessionHost(spec SessionHostSpec, opts SessionHostSpawnOptions) (*Spaw
 	if args == nil {
 		args = []string{"session-host"}
 	}
+	// The id goes in argv (it is no secret) so the startup scan can tell
+	// this host from an unrelated process that reused its pid
+	// (isSessionHostArgs).
+	args = append(append([]string(nil), args...), "--id", spec.ID)
 	timeout := opts.Timeout
 	if timeout <= 0 {
 		timeout = SESSION_HOST_START_TIMEOUT
@@ -267,6 +271,9 @@ func RunSessionHostProcess() int {
 	}
 	if !ValidSessionID(spec.ID) {
 		return fail("invalid session id %q", spec.ID)
+	}
+	if id, ok := sessionHostArgID(os.Args); ok && id != spec.ID {
+		return fail("--id %s does not match the spec's session id %s", id, spec.ID)
 	}
 	if spec.Mode != SessionQuick && spec.Mode != SessionPersistent {
 		return fail("invalid session mode %d", int(spec.Mode))

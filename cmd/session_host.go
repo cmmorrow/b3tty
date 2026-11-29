@@ -31,5 +31,8 @@ func isSessionHostInvocation() bool {
 }
 
 func init() {
+	// The id is read by src.RunSessionHostProcess from os.Args (the spec on
+	// stdin is authoritative); it is declared so cobra accepts it.
+	sessionHostCmd.Flags().String("id", "", "session id, so ps and the startup scan can identify the host")
 	rootCmd.AddCommand(sessionHostCmd)
 }
