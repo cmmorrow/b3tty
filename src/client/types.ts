@@ -340,12 +340,13 @@ export interface SessionsBroadcast {
  * The { type: "session" } control message about the tab's own session:
  * - attached: sent before the replay. runToken (persistent sessions) is the current
  *   run token, for REST calls from a tab opened with only its session's token.
+ *   altScreen is true when the replay leaves the alternate screen on.
  * - taken-over: another tab attached; the WebSocket closes next. Don't reconnect.
  * - exited: the shell ended with code (-1 for a signal).
  * - disconnected: the server lost the session's host; it may still be running.
  */
 export type SessionControl =
-    | { type: "session"; state: "attached"; session?: SessionInfo; runToken?: string }
+    | { type: "session"; state: "attached"; session?: SessionInfo; runToken?: string; altScreen?: boolean }
     | { type: "session"; state: "taken-over" }
     | { type: "session"; state: "exited"; code: number }
     | { type: "session"; state: "disconnected" };
@@ -366,7 +367,8 @@ export function isSessionControl(val: unknown): val is SessionControl {
         case "attached":
             return (
                 (r["session"] === undefined || isSessionInfo(r["session"])) &&
-                (r["runToken"] === undefined || typeof r["runToken"] === "string")
+                (r["runToken"] === undefined || typeof r["runToken"] === "string") &&
+                (r["altScreen"] === undefined || typeof r["altScreen"] === "boolean")
             );
         case "taken-over":
         case "disconnected":

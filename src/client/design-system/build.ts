@@ -25,6 +25,7 @@ const COMPONENTS = [
     "PaletteCard",
     "MenuBar",
     "Dialog",
+    "SessionBadge",
     "AboutDialog",
     "ThemeSelector",
     "ThemePicker",

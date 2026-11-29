@@ -1,12 +1,19 @@
 import { BASE_STYLES, BUTTON_STYLES, DESIGN_TOKENS, OVERLAY_STYLES } from "../design.ts";
 
+/** show()'s options: an action button, shown before OK, that dispatches b3tty-dialog-action. */
+export interface DialogOptions {
+    action?: string;
+}
+
 /**
- * Interface for the b3tty-dialog web component. The concrete class is defined
- * conditionally so that importing this module in non-browser environments (e.g.
- * bun test) does not throw a ReferenceError for HTMLElement.
+ * Interface for the b3tty-dialog web component: a message with an OK button, and
+ * optionally an action button (Re-attach, Retry) that hides the dialog and
+ * dispatches b3tty-dialog-action (bubbles + composed). The concrete class is
+ * defined conditionally so that importing this module in non-browser environments
+ * (e.g. bun test) does not throw a ReferenceError for HTMLElement.
  */
 export interface B3ttyDialog {
-    show(message: string): void;
+    show(message: string, options?: DialogOptions): void;
     hide(): void;
 }
 
@@ -40,21 +47,38 @@ if (typeof HTMLElement !== "undefined") {
                     p {
                         margin: 0;
                         font-size: var(--font-size-lg);
+                        text-align: center;
+                    }
+                    .actions {
+                        display: flex;
+                        gap: var(--space-sm);
                     }
                 </style>
                 <div class="overlay">
                     <div class="modal" role="dialog" aria-modal="true">
                         <p></p>
-                        <button class="ok-btn">OK</button>
+                        <div class="actions">
+                            <button class="cancel-btn action-btn" hidden></button>
+                            <button class="ok-btn">OK</button>
+                        </div>
                     </div>
                 </div>
             `;
-            shadow.querySelector("button")!.addEventListener("click", () => this.hide());
+            shadow.querySelector(".ok-btn")!.addEventListener("click", () => this.hide());
+            shadow.querySelector(".action-btn")!.addEventListener("click", () => {
+                this.hide();
+                this.dispatchEvent(new CustomEvent("b3tty-dialog-action", { bubbles: true, composed: true }));
+            });
         }
 
-        show(message: string): void {
-            this.shadowRoot!.querySelector("p")!.textContent = message;
+        show(message: string, options: DialogOptions = {}): void {
+            const shadow = this.shadowRoot!;
+            shadow.querySelector("p")!.textContent = message;
+            const action = shadow.querySelector<HTMLButtonElement>(".action-btn")!;
+            action.textContent = options.action ?? "";
+            action.hidden = !options.action;
             this.setAttribute("open", "");
+            (options.action ? action : shadow.querySelector<HTMLButtonElement>(".ok-btn")!).focus();
         }
 
         hide(): void {

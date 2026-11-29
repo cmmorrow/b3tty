@@ -50,8 +50,9 @@ type remoteAttach struct {
 }
 
 type remoteAttachReply struct {
-	replay []byte
-	err    error
+	replay    []byte
+	altScreen bool
+	err       error
 }
 
 // DialRemoteSession connects to the host listening on socket and does the
@@ -150,6 +151,13 @@ func (s *RemoteSession) Rename(nickname string) error {
 // output for this attach, so output after the replay goes to w, and output
 // from before it to the previous target: nothing is lost or repeated.
 func (s *RemoteSession) Attach(w io.Writer) ([]byte, error) {
+	replay, _, err := s.AttachScreen(w)
+	return replay, err
+}
+
+// AttachScreen is Attach that also reports whether the replay left the
+// alternate screen on, as the host's attached reply says.
+func (s *RemoteSession) AttachScreen(w io.Writer) (replay []byte, altScreen bool, err error) {
 	s.attachMu.Lock()
 	defer s.attachMu.Unlock()
 	a := &remoteAttach{w: w, reply: make(chan remoteAttachReply, 1)}
@@ -158,16 +166,16 @@ func (s *RemoteSession) Attach(w io.Writer) ([]byte, error) {
 	s.mu.Unlock()
 	if err := s.send(AttachMsg{}); err != nil {
 		s.clearPending(a)
-		return nil, err
+		return nil, false, err
 	}
 	timer := time.NewTimer(REMOTE_SESSION_ATTACH_TIMEOUT)
 	defer timer.Stop()
 	select {
 	case r := <-a.reply:
-		return r.replay, r.err
+		return r.replay, r.altScreen, r.err
 	case <-timer.C:
 		s.clearPending(a)
-		return nil, fmt.Errorf("session %s: no reply to attach", s.id)
+		return nil, false, fmt.Errorf("session %s: no reply to attach", s.id)
 	}
 }
 
@@ -253,7 +261,7 @@ func (s *RemoteSession) readLoop() {
 			if a := s.pending; a != nil {
 				s.out = a.w
 				s.pending = nil
-				a.reply <- remoteAttachReply{replay: m.Replay}
+				a.reply <- remoteAttachReply{replay: m.Replay, altScreen: m.AltScreen}
 			}
 			s.mu.Unlock()
 		case ExitedMsg:

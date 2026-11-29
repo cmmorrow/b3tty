@@ -71,6 +71,8 @@ describe("isSessionControl", () => {
     it("accepts attached, with or without the session and run token", () => {
         expect(isSessionControl({ type: "session", state: "attached" })).toBe(true);
         expect(isSessionControl({ type: "session", state: "attached", session: info, runToken: "run" })).toBe(true);
+        expect(isSessionControl({ type: "session", state: "attached", altScreen: true })).toBe(true);
+        expect(isSessionControl({ type: "session", state: "attached", altScreen: "yes" })).toBe(false);
     });
 
     it("rejects attached with a bad session or token", () => {

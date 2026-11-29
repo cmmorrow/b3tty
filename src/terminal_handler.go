@@ -150,7 +150,11 @@ type sessionControl struct {
 	State    string       `json:"state"`
 	Session  *sessionJSON `json:"session,omitempty"`
 	RunToken string       `json:"runToken,omitempty"`
-	Code     *int         `json:"code,omitempty"`
+	// AltScreen is set on "attached" when the replay leaves the alternate
+	// screen on, so the tab can turn it on first if the replay no longer
+	// holds the sequence that did (it was trimmed off the buffer's front).
+	AltScreen bool `json:"altScreen,omitempty"`
+	Code      *int `json:"code,omitempty"`
 }
 
 // writeControl sends msg to client as a JSON text message, holding the
@@ -303,14 +307,14 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 		}
 	}()
 	out := newWSOutput(client)
-	replay, err := ts.Sessions.Attach(info.ID, clientID, out, func() {
+	replay, altScreen, err := ts.Sessions.AttachScreen(info.ID, clientID, out, func() {
 		takeoverOnce.Do(func() { close(takenOver) })
 	})
 	if err != nil {
 		Errorf("attach session: %v", err)
 		return
 	}
-	attached := sessionControl{Type: "session", State: "attached"}
+	attached := sessionControl{Type: "session", State: "attached", AltScreen: altScreen}
 	if _, cur, ok := ts.Sessions.Get(info.ID); ok {
 		j := newSessionJSON(cur)
 		attached.Session = &j
@@ -415,7 +419,10 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 		if ended {
 			code := sess.ExitCode()
 			writeControl(client, sessionControl{Type: "session", State: "exited", Code: &code})
-		} else if persistent {
+		} else if persistent && !ts.Sessions.Closed() {
+			// Not when the server is stopping: Shutdown drops host
+			// connections on purpose, and the host is fine. The tab sees
+			// its WebSocket close and reconnects once the server is back.
 			writeControl(client, sessionControl{Type: "session", State: "disconnected"})
 		}
 	case <-takenOver:

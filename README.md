@@ -450,7 +450,9 @@ Debug mode has no effect on normal terminal operation and is intended for develo
 
 b3tty uses a client/server model to enable the connection from a web browser to a pseudo terminal. When the server is started, a url where b3tty can be accessed from a web browser is displayed. When the url is visited through a web browser, the server renders an HTML page containing a JSON configuration object (`window.B3TTY`) with the terminal settings, then loads the frontend JavaScript bundle. The frontend determines the width of the browser window to know how many columns to use, then sends that size to the server and waits for confirmation before opening a WebSocket connection. The server then forks a new pseudo terminal process sized to those dimensions. All keyboard input is forwarded over the WebSocket to the pseudo terminal, and any output from the pseudo terminal is sent back and displayed on the page.
 
-When the WebSocket connection closes unexpectedly (e.g. a network drop), a modal dialog is displayed in the browser informing the user that the connection has been closed. The terminal cursor is also hidden at this point. Dismissing the modal by clicking OK restores the page to its normal state. Clean closes — such as the shell process exiting normally — write `[exited]` to the terminal but suppress the dialog.
+When the shell exits, `[exited]` is written to the terminal, the cursor is hidden, and a dialog shows the shell's exit code (or that it was killed by a signal). When the WebSocket connection closes unexpectedly without an exit (e.g. a network drop), a dialog says the connection has been closed instead.
+
+A tab opened on a persistent session (its URL carries `?session=<id>&token=<session token>`) keeps that URL, so reloading it or opening the bookmark later re-attaches to the same shell and redraws its recent output, even after the server restarts. If its connection drops, it reconnects on its own, showing a small "Reconnecting…" badge. Opening the session in a second tab takes it over: the first tab says so and offers a **Re-attach** button rather than reconnecting by itself.
 
 ### A word on security
 

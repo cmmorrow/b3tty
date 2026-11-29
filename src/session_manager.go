@@ -529,15 +529,26 @@ func (m *SessionManager) List() []SessionInfo {
 // another id is taken over: it stops receiving output and its onTakeover
 // is called, so it can close its WebSocket. onTakeover may be nil.
 func (m *SessionManager) Attach(id, clientID string, w io.Writer, onTakeover func()) ([]byte, error) {
+	replay, _, err := m.AttachScreen(id, clientID, w, onTakeover)
+	return replay, err
+}
+
+// AttachScreen is Attach that also reports whether the replay left the
+// alternate screen on, for sessions that know (false for the rest).
+func (m *SessionManager) AttachScreen(id, clientID string, w io.Writer, onTakeover func()) (replay []byte, altScreen bool, err error) {
 	ms, err := m.get(id)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	ms.attachMu.Lock()
 	defer ms.attachMu.Unlock()
-	replay, err := ms.sess.Attach(w)
+	if sa, ok := ms.sess.(screenAttacher); ok {
+		replay, altScreen, err = sa.AttachScreen(w)
+	} else {
+		replay, err = ms.sess.Attach(w)
+	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	m.mu.Lock()
 	prev, takenOver := ms.info.ClientID, ms.onTakeover
@@ -547,7 +558,7 @@ func (m *SessionManager) Attach(id, clientID string, w io.Writer, onTakeover fun
 		takenOver()
 	}
 	m.notify()
-	return replay, nil
+	return replay, altScreen, nil
 }
 
 // Detach detaches clientID from session id if it is still the attached
@@ -606,6 +617,13 @@ func (m *SessionManager) Kill(id string) error {
 		return err
 	}
 	return ms.sess.Kill()
+}
+
+// Closed reports whether Shutdown has been called.
+func (m *SessionManager) Closed() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.closed
 }
 
 // Shutdown is called when the server stops. It kills quick sessions and

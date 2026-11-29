@@ -8,7 +8,8 @@ import {
     buildTermOptions,
     buildWsUrl,
     handleSocketMessage,
-    handleSocketClose,
+    replayText,
+    ALT_SCREEN_ON,
     applyTerminalSettings,
     sendResizeMessage,
     initTerm,
@@ -512,6 +513,16 @@ describe("buildWsUrl", () => {
         const url = buildWsUrl("ws", "localhost", 8080, 80, 24, "?profile=work");
         expect(url.searchParams.has("token")).toBe(false);
     });
+
+    it("attaches to a persistent session with its own token", () => {
+        const url = buildWsUrl("ws", "localhost", 8080, 80, 24, "?session=work&token=sess", "3f9a0c12");
+        expect(url.toString()).toBe("ws://localhost:8080/ws?cols=80&rows=24&token=sess&session=3f9a0c12");
+    });
+
+    it("names no session for a quick tab, even if the page does", () => {
+        const url = buildWsUrl("ws", "localhost", 8080, 80, 24, "?session=work&token=t");
+        expect(url.searchParams.has("session")).toBe(false);
+    });
 });
 
 // ---------------------------------------------------------------------------
@@ -692,6 +703,44 @@ describe("handleSocketMessage", () => {
         handleSocketMessage(event, decoder, term);
         expect(term.write).toHaveBeenCalledTimes(1);
         expect(term.write).toHaveBeenCalledWith(text);
+    });
+
+    it("routes the session control message to onSession", () => {
+        const onSession = mock((_msg: unknown) => {});
+        const onSettings = mock((_t: unknown) => {});
+        const payload = JSON.stringify({ type: "session", state: "exited", code: 2 });
+        handleSocketMessage({ data: payload }, decoder, term, undefined, onSettings, undefined, undefined, onSession);
+        expect(onSession).toHaveBeenCalledWith({ type: "session", state: "exited", code: 2 });
+        expect(onSettings).not.toHaveBeenCalled();
+        expect(term.write).not.toHaveBeenCalled();
+    });
+
+    it("routes the sessions broadcast to onSessions", () => {
+        const onSessions = mock((_s: unknown) => {});
+        const payload = JSON.stringify({ type: "sessions", sessions: [] });
+        handleSocketMessage(
+            { data: payload },
+            decoder,
+            term,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            onSessions
+        );
+        expect(onSessions).toHaveBeenCalledWith([]);
+    });
+
+    it("ignores a malformed session message", () => {
+        const onSession = mock((_msg: unknown) => {});
+        const payload = JSON.stringify({ type: "session", state: "exited" });
+        handleSocketMessage({ data: payload }, decoder, term, undefined, undefined, undefined, undefined, onSession);
+        expect(onSession).not.toHaveBeenCalled();
+    });
+
+    it("ignores JSON that isn't an object", () => {
+        expect(() => handleSocketMessage({ data: "null" }, decoder, term)).not.toThrow();
     });
 
     it("ignores text frames — they are control messages, not PTY output", () => {
@@ -1325,68 +1374,18 @@ describe("applyThemeBroadcast", () => {
 });
 
 // ---------------------------------------------------------------------------
-// handleSocketClose
+// replayText
 // ---------------------------------------------------------------------------
 
-describe("handleSocketClose", () => {
-    it("always writes the [exited] message to the terminal", () => {
-        const term = makeMockTerm();
-        const alertFn = mock((_msg: string) => {});
-        handleSocketClose(term, alertFn);
-        expect(term.writeln).toHaveBeenCalledWith("[exited]");
+describe("replayText", () => {
+    it("writes the replay as is when it starts on the normal screen", () => {
+        expect(replayText("$ ls\r\n", false)).toBe("$ ls\r\n");
+        expect(replayText("$ vim\r\n\x1b[?1049h~", true)).toBe("$ vim\r\n\x1b[?1049h~");
     });
 
-    it("writes [exited] even when the close was clean", () => {
-        const term = makeMockTerm();
-        const alertFn = mock((_msg: string) => {});
-        handleSocketClose(term, alertFn, true);
-        expect(term.writeln).toHaveBeenCalledWith("[exited]");
-    });
-
-    it("shows the dialog when wasClean is false (default)", () => {
-        const term = makeMockTerm();
-        const alertFn = mock((_msg: string) => {});
-        handleSocketClose(term, alertFn);
-        expect(alertFn).toHaveBeenCalledWith("Connection closed");
-    });
-
-    it("shows the dialog when wasClean is explicitly false", () => {
-        const term = makeMockTerm();
-        const alertFn = mock((_msg: string) => {});
-        handleSocketClose(term, alertFn, false);
-        expect(alertFn).toHaveBeenCalledWith("Connection closed");
-    });
-
-    it("suppresses the dialog when wasClean is true", () => {
-        const term = makeMockTerm();
-        const alertFn = mock((_msg: string) => {});
-        handleSocketClose(term, alertFn, true);
-        expect(alertFn).not.toHaveBeenCalled();
-    });
-
-    it("calls writeln exactly once regardless of wasClean", () => {
-        const term = makeMockTerm();
-        const alertFn = mock((_msg: string) => {});
-        handleSocketClose(term, alertFn, true);
-        expect(term.writeln).toHaveBeenCalledTimes(1);
-    });
-
-    it("does not log to the console when debug is false (default)", () => {
-        const term = makeMockTerm();
-        const alertFn = mock((_msg: string) => {});
-        const logSpy = spyOn(console, "log");
-        handleSocketClose(term, alertFn, true);
-        expect(logSpy).not.toHaveBeenCalled();
-        logSpy.mockRestore();
-    });
-
-    it("logs 'Socket closed' when debug is true", () => {
-        const term = makeMockTerm();
-        const alertFn = mock((_msg: string) => {});
-        const logSpy = spyOn(console, "log");
-        handleSocketClose(term, alertFn, true, true);
-        expect(logSpy).toHaveBeenCalledWith("Socket closed");
-        logSpy.mockRestore();
+    it("turns the alternate screen on first when the replay starts in it", () => {
+        expect(replayText("~\r\n~", true)).toBe(`${ALT_SCREEN_ON}~\r\n~`);
+        expect(replayText("~\x1b[?1049l$ ", false)).toBe(`${ALT_SCREEN_ON}~\x1b[?1049l$ `);
     });
 });
 

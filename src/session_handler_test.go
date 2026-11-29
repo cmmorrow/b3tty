@@ -475,6 +475,29 @@ func TestTerminalHandlerAttach(t *testing.T) {
 		assert.True(t, tab2.waitOutput("remember me"), "the replay")
 	})
 
+	t.Run("tells a re-attaching tab when the replay leaves the alternate screen on", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		c := s.create(t, "")
+		q := url.Values{"session": {c.ID}, "token": {c.Token}}
+		conn, ch, _, err := dialWS(t, s.wsURL(q))
+		require.NoError(t, err)
+		tab := newTabReader(ch)
+		attached := tab.control("session", "attached")
+		require.NotNil(t, attached)
+		assert.Nil(t, attached["altScreen"], "omitted while the normal screen is on")
+		// cat writes the sequence back, as a full-screen program would.
+		require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte("\x1b[?1049h\n")))
+		require.True(t, tab.waitOutput("\x1b[?1049h"))
+		require.NoError(t, conn.Close())
+		require.Eventually(t, func() bool { return sessionState(s.ts, c.ID) == SessionDetached }, hostWait, 10*time.Millisecond)
+
+		_, ch2, _, err := dialWS(t, s.wsURL(q))
+		require.NoError(t, err)
+		attached = newTabReader(ch2).control("session", "attached")
+		require.NotNil(t, attached)
+		assert.Equal(t, true, attached["altScreen"])
+	})
+
 	t.Run("a second tab takes the session over and the first is told", func(t *testing.T) {
 		s := newSessionTestServer(t)
 		c := s.create(t, "")
@@ -533,6 +556,20 @@ func TestTerminalHandlerAttach(t *testing.T) {
 			assert.Equal(t, float64(0), exited["code"])
 			assert.True(t, tab.waitClosed())
 		}
+	})
+
+	t.Run("a persistent tab isn't told the host is lost when the server shuts down", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		c := s.create(t, "")
+		_, ch, _, err := dialWS(t, s.wsURL(url.Values{"session": {c.ID}, "token": {c.Token}}))
+		require.NoError(t, err)
+		tab := newTabReader(ch)
+		require.NotNil(t, tab.control("session", "attached"))
+		_, info, _ := s.ts.Sessions.Get(c.ID)
+		keepHostKillable(t, info.Socket)
+		s.ts.Sessions.Shutdown()
+		assert.True(t, tab.waitClosed())
+		assert.Nil(t, tab.control("session", "disconnected"), "the host is fine; the tab just reconnects")
 	})
 
 	t.Run("a persistent tab is told when the server loses the host", func(t *testing.T) {

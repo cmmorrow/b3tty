@@ -17,14 +17,30 @@ import type {
     TerminalClient,
     PaletteCommand,
     ThemeLists,
+    SessionControl,
+    SessionInfo,
 } from "./types.ts";
-import { DEFAULT_BACKGROUND_IMAGE_TRANSPARENCY } from "./types.ts";
+import { DEFAULT_BACKGROUND_IMAGE_TRANSPARENCY, isSessionControl, isSessionsBroadcast } from "./types.ts";
 import { isValidWsProtocol, isValidPort, isValidUri } from "./validators.ts";
-import { postThemeConfig, postAddTheme, getSettings } from "./api.ts";
+import { postThemeConfig, postAddTheme, getSettings, setApiToken } from "./api.ts";
+import {
+    connectionReducer,
+    connectionView,
+    initialConnectionState,
+    nudgedSize,
+    parseSessionParams,
+    reconnectDelay,
+    replayStartsInAltScreen,
+    sessionSearch,
+    sessionTitle,
+    type ConnectionAction,
+    type ConnectionState,
+} from "./connection-state.ts";
 import { ShadeSwapper } from "./shade-swap.ts";
 import type {
     B3ttyDialog,
     B3ttyMenuBar,
+    B3ttySessionBadge,
     B3ttyThemePicker,
     MenuBarColors,
     ThemeExportRequest,
@@ -193,7 +209,9 @@ export function buildTermOptions(
  * carried as query parameters so the server can size the pty at upgrade time
  * without a separate /size round trip before the socket opens. The server
  * requires the page's auth token on /ws, so it is carried over from the page's
- * own query string (`search`) when present (it is absent in no-auth mode).
+ * own query string (`search`) when present (it is absent in no-auth mode): the
+ * run token, or for a persistent tab its session's own token. session, when given,
+ * attaches to that persistent session instead of starting a quick one.
  */
 export function buildWsUrl(
     wsProtocol: string,
@@ -201,7 +219,8 @@ export function buildWsUrl(
     port: number,
     cols: number,
     rows: number,
-    search = ""
+    search = "",
+    session?: string
 ): URL {
     if (!isValidWsProtocol(wsProtocol)) throw new Error(`Invalid WebSocket protocol: "${wsProtocol}"`);
     if (!isValidUri(uri)) throw new Error(`Invalid URI: "${uri}"`);
@@ -211,6 +230,7 @@ export function buildWsUrl(
     url.searchParams.set("rows", String(rows));
     const token = new URLSearchParams(search).get("token");
     if (token) url.searchParams.set("token", token);
+    if (session) url.searchParams.set("session", session);
     return url;
 }
 
@@ -220,7 +240,9 @@ export function buildWsUrl(
  * writeCallback, when provided, is passed to term.write and fires after xterm.js has
  * fully parsed and rendered the data — used by debug timing to mark the end of a round-trip.
  * Text messages are JSON control messages, dispatched by type to onSettings, onTheme
- * (whose name is "" when the server switched to no theme), and onThemes.
+ * (whose name is "" when the server switched to no theme), onThemes, onSession (the
+ * tab's own session: attached, taken-over, exited, disconnected) and onSessions (the
+ * session list broadcast).
  */
 export function handleSocketMessage(
     event: SocketMessageEvent,
@@ -229,17 +251,29 @@ export function handleSocketMessage(
     writeCallback?: () => void,
     onSettings?: (t: TerminalClient) => void,
     onTheme?: (name: string, theme: ThemeActivateResponse) => void,
-    onThemes?: (lists: ThemeLists) => void
+    onThemes?: (lists: ThemeLists) => void,
+    onSession?: (msg: SessionControl) => void,
+    onSessions?: (sessions: SessionInfo[]) => void
 ): void {
     if (!(event.data instanceof ArrayBuffer)) {
         if (typeof event.data === "string" && event.data.length > 0) {
             try {
-                const msg = JSON.parse(event.data) as {
+                const parsed: unknown = JSON.parse(event.data);
+                if (isSessionControl(parsed)) {
+                    onSession?.(parsed);
+                    return;
+                }
+                if (isSessionsBroadcast(parsed)) {
+                    onSessions?.(parsed.sessions);
+                    return;
+                }
+                const msg = parsed as {
                     type: string;
                     terminal?: TerminalClient;
                     name?: string;
                     theme?: ThemeActivateResponse;
                 } & Partial<ThemeLists>;
+                if (typeof msg !== "object" || msg === null) return;
                 if (msg.type === "settings" && msg.terminal && onSettings) {
                     onSettings(msg.terminal);
                 } else if (msg.type === "theme" && typeof msg.name === "string" && msg.theme && onTheme) {
@@ -452,25 +486,21 @@ export function applyThemeBroadcast(
     menuBar?.updateColors(colors);
 }
 
+/** Turns the alternate screen on, ahead of a replay that starts in it. */
+export const ALT_SCREEN_ON = "\x1b[?1049h";
+
 /**
- * Handles a WebSocket close event by writing an exit notice to the terminal.
- * The "Connection closed" dialog is shown only when wasClean is false, indicating
- * an unexpected drop rather than a server- or client-initiated close handshake.
- * alertFn is injectable for testing. The "Socket closed" console message is
- * gated behind debug, matching every other connection-lifecycle log.
+ * The text to write for a replay: the replay, preceded by ALT_SCREEN_ON when it
+ * starts in the alternate screen (see replayStartsInAltScreen). The terminal is
+ * reset just before, so the replay draws on a clean screen.
  */
-export function handleSocketClose(
-    term: TerminalLike,
-    alertFn: (msg: string) => void,
-    wasClean = false,
-    debug = false
-): void {
-    if (debug) console.log("Socket closed");
-    term.writeln("[exited]");
-    if (!wasClean) {
-        alertFn("Connection closed");
-    }
+export function replayText(replay: string, altScreenAtEnd: boolean): string {
+    return replayStartsInAltScreen(replay, altScreenAtEnd) ? ALT_SCREEN_ON + replay : replay;
 }
+
+/** How long after attaching the resize nudge starts, and how long it holds the nudged size. */
+export const RESIZE_NUDGE_DELAY_MS = 50;
+export const RESIZE_NUDGE_HOLD_MS = 100;
 
 /**
  * Builds the optional debug timing hooks used to measure keypress round-trip latency.
@@ -992,17 +1022,10 @@ export async function main(config: TermConfig): Promise<void> {
         })
         .catch((err) => console.warn("failed to load terminal addons:", err));
 
-    // cols/rows travel on the /ws URL itself so the server can size the pty at
-    // upgrade time with no separate /size round trip before the socket opens.
-    const wsUrl = buildWsUrl(wsProtocol, config.uri, config.port, term.cols, term.rows, window.location.search);
-    const socket = new WebSocket(wsUrl);
-    socket.binaryType = "arraybuffer";
-
     // listenerController cleans up all DOM event listeners when the session ends.
     const listenerController = new AbortController();
     const { signal } = listenerController;
 
-    const decoder = new TextDecoder("utf-8");
     const { onBeforeSend, writeCallback } = buildDebugHooks(!!config.debug);
 
     // refit re-fits the terminal to its container on the next animation frame —
@@ -1012,45 +1035,184 @@ export async function main(config: TermConfig): Promise<void> {
     let menuBar: (HTMLElement & B3ttyMenuBar) | null = null;
     const activeTheme: ActiveTheme = { current: config.activeTheme ?? "" };
 
-    socket.onmessage = (event) => {
-        if (socket.readyState !== 1 && config.debug) {
-            console.log("websocket not ready!");
-        }
-        handleSocketMessage(
-            event as SocketMessageEvent,
-            decoder,
-            term,
-            writeCallback,
-            (t) => {
-                applyTerminalSettings(t, term, config, shades);
-                refit();
-            },
-            (name, themeResp) => {
-                applyThemeBroadcast(name, themeResp, term, menuBar, activeTheme);
-            },
-            (lists) => applyThemeLists(lists, menuBar, config, activeTheme)
-        );
+    // The connection state machine (connection-state.ts). A persistent tab's URL
+    // names its session; it reconnects after a drop, so `socket` is replaced on
+    // every attempt and everything else writes through `currentSocket`.
+    const pageTitle = document.title;
+    let conn: ConnectionState = initialConnectionState(parseSessionParams(window.location.search)?.session ?? null);
+    let socket: WebSocket | null = null;
+    const currentSocket: SocketLike = {
+        get readyState() {
+            return socket?.readyState ?? WebSocket.CLOSED;
+        },
+        send(data: string) {
+            if (socket?.readyState === WebSocket.OPEN) socket.send(data);
+        },
     };
+    let decoder = new TextDecoder("utf-8");
+    // Set by "attached" to the server's alternate-screen flag until the replay,
+    // the next binary message, has been written.
+    let replayAltScreen: boolean | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    // Filled in once the components chunk has loaded; render() waits for it.
+    let ui: { dialog: B3ttyDialog; badge: (HTMLElement & B3ttySessionBadge) | null } | null = null;
+    let dialogPhase: ConnectionState["phase"] | null = null;
+
+    const render = () => {
+        if (!ui) return;
+        const view = connectionView(conn);
+        ui.badge?.setText(view.badge);
+        // The dialog is shown once per phase, so a later render (a rename) can't
+        // bring back one the user dismissed.
+        if (conn.phase !== dialogPhase) {
+            dialogPhase = conn.phase;
+            if (view.dialog) ui.dialog.show(view.dialog.message, { action: view.dialog.action });
+            else ui.dialog.hide();
+        }
+    };
+
+    // The resize nudge: after attaching, resize the pty to a slightly different
+    // size and back, so a full-screen program redraws over the replay. Client
+    // side, since only the tab knows when the replay has been drawn and what
+    // size it is now; the server already resizes to the size on the /ws URL.
+    const nudgeSize = (ws: WebSocket) => {
+        setTimeout(() => {
+            if (socket !== ws) return;
+            const nudged = nudgedSize(term.cols, term.rows);
+            sendResizeMessage(currentSocket, nudged.cols, nudged.rows);
+            setTimeout(() => {
+                if (socket === ws) sendResizeMessage(currentSocket, term.cols, term.rows);
+            }, RESIZE_NUDGE_HOLD_MS);
+        }, RESIZE_NUDGE_DELAY_MS);
+    };
+
+    const onSession = (msg: SessionControl, ws: WebSocket) => {
+        switch (msg.state) {
+            case "attached":
+                if (msg.runToken) setApiToken(msg.runToken);
+                if (config.debug) console.log(`[b3tty] attached to session ${msg.session?.id ?? "?"}`);
+                term.reset();
+                decoder = new TextDecoder("utf-8");
+                replayAltScreen = msg.altScreen ?? false;
+                dispatch({ type: "attached", session: msg.session });
+                if (conn.persistent) nudgeSize(ws);
+                return;
+            case "taken-over":
+                return dispatch({ type: "taken-over" });
+            case "exited":
+                return dispatch({ type: "exited", code: msg.code });
+            case "disconnected":
+                return dispatch({ type: "host-lost" });
+        }
+    };
+
+    // connect opens a WebSocket for the current state: a quick session, or an
+    // attach to the persistent one (by id once known). cols/rows travel on the
+    // /ws URL itself so the server can size the pty at upgrade time with no
+    // separate /size round trip before the socket opens.
+    const connect = () => {
+        const wsUrl = buildWsUrl(
+            wsProtocol,
+            config.uri,
+            config.port,
+            term.cols,
+            term.rows,
+            window.location.search,
+            conn.persistent ? conn.session : undefined
+        );
+        const ws = new WebSocket(wsUrl);
+        ws.binaryType = "arraybuffer";
+        socket = ws;
+        replayAltScreen = null;
+        ws.onmessage = (event) => {
+            if (socket !== ws) return;
+            if (replayAltScreen !== null && event.data instanceof ArrayBuffer) {
+                const replay = decoder.decode(event.data, { stream: true });
+                const text = replayText(replay, replayAltScreen);
+                replayAltScreen = null;
+                if (writeCallback !== undefined) term.write(text, writeCallback);
+                else term.write(text);
+                return;
+            }
+            handleSocketMessage(
+                event as SocketMessageEvent,
+                decoder,
+                term,
+                writeCallback,
+                (t) => {
+                    applyTerminalSettings(t, term, config, shades);
+                    refit();
+                },
+                (name, themeResp) => {
+                    applyThemeBroadcast(name, themeResp, term, menuBar, activeTheme);
+                },
+                (lists) => applyThemeLists(lists, menuBar, config, activeTheme),
+                (msg) => onSession(msg, ws),
+                (sessions) => dispatch({ type: "sessions", sessions })
+            );
+        };
+        ws.onclose = (event) => {
+            if (socket !== ws) return;
+            socket = null;
+            if (config.debug) console.log("Socket closed");
+            dispatch({ type: "socket-closed", clean: event.wasClean });
+        };
+        ws.onerror = (event) => {
+            if (config.debug) console.log("A socket error occurred: ", event);
+        };
+        ws.onopen = () => {
+            if (config.debug) console.log("Socket opened");
+        };
+    };
+
+    // dispatch runs an action through the reducer and acts on the transition.
+    function dispatch(action: ConnectionAction): void {
+        const prev = conn;
+        conn = connectionReducer(prev, action);
+        if (conn === prev) return;
+        if (conn.phase === "connecting" && prev.phase !== "connecting") {
+            connect();
+        } else if (conn.phase === "reconnecting" && prev.phase !== "reconnecting") {
+            clearTimeout(retryTimer);
+            const delay = reconnectDelay(conn.attempt);
+            if (config.debug) console.log(`[b3tty] reconnecting in ${delay}ms (attempt ${conn.attempt})`);
+            retryTimer = setTimeout(() => dispatch({ type: "retry" }), delay);
+        }
+        if (conn.persistent && conn.phase === "attached" && prev.phase !== "attached") {
+            // Keep the session (by id, so a rename can't strand it) and its token in
+            // the URL, so a reload or bookmark re-attaches, even after a restart.
+            const search = sessionSearch(window.location.search, conn.session);
+            if (search !== window.location.search) {
+                history.replaceState(history.state, "", `${window.location.pathname}${search}${window.location.hash}`);
+            }
+        }
+        if (conn.nickname !== prev.nickname || conn.phase !== prev.phase) {
+            document.title = sessionTitle(conn.nickname, pageTitle);
+        }
+        if (conn.phase === "ended" || conn.phase === "closed") {
+            listenerController.abort();
+            disableCursor(term);
+            term.writeln("[exited]");
+        }
+        render();
+    }
+
+    connect();
 
     const components = await componentsPromise;
 
     const dialogEl = requireElement("dialog");
     if (!components.isB3ttyDialog(dialogEl)) throw new Error("Element #dialog is not a B3ttyDialog");
-    const dialog: B3ttyDialog = dialogEl;
-    socket.onclose = (event) => {
-        listenerController.abort();
-        disableCursor(term);
-        handleSocketClose(term, (msg) => dialog.show(msg), event.wasClean, !!config.debug);
-    };
-    socket.onerror = (event) => {
-        if (config.debug) console.log("A socket error occurred: ", event);
-    };
-    socket.onopen = () => {
-        if (config.debug) console.log("Socket opened");
-    };
+    ui = { dialog: dialogEl, badge: getOverlay("session-badge", components.isB3ttySessionBadge) };
+    // Re-attach (after a take-over) and Retry (after giving up reconnecting).
+    dialogEl.addEventListener("b3tty-dialog-action", () => {
+        dispatch({ type: "reattach" });
+        term.focus();
+    });
+    render();
 
     const bellElement = requireElement("bell");
-    initTerm(term, socket, bellElement, onBeforeSend);
+    initTerm(term, currentSocket, bellElement, onBeforeSend);
 
     const menuBarEl = document.getElementById("menubar");
     if (menuBarEl) {
@@ -1214,7 +1376,7 @@ export async function main(config: TermConfig): Promise<void> {
     }
 
     term.onResize(({ cols, rows }) => {
-        sendResizeMessage(socket, cols, rows);
+        sendResizeMessage(currentSocket, cols, rows);
     });
 
     if (config.autoResize ?? true) {
