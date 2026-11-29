@@ -219,6 +219,13 @@ func (s *RemoteSession) ExitCode() int {
 	}
 }
 
+// wasClosed reports whether Close dropped the connection on purpose.
+func (s *RemoteSession) wasClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closing
+}
+
 // gotExited reports whether the host said the session ended, as opposed to
 // the connection dropping. It is valid only after Done is closed.
 func (s *RemoteSession) gotExited() bool {

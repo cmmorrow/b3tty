@@ -164,7 +164,9 @@ func (ts *TerminalServer) displayTermHandler(w http.ResponseWriter, r *http.Requ
 
 	query := r.URL.Query()
 
-	if !validateToken(query.Get("token"), ts.Token) {
+	// The run token, or a persistent session's own token for the session
+	// named in ?session= (the URL a persistent tab keeps across restarts).
+	if !ts.pageTokenValid(r) {
 		// Only apply backoff when auth is enabled (token is non-empty). In no-auth
 		// mode ts.token is always "" and validateToken always passes, so this branch
 		// is only reachable in auth mode — but the guard makes the intent explicit.
@@ -279,7 +281,11 @@ func (ts *TerminalServer) displayTermHandler(w http.ResponseWriter, r *http.Requ
 // file changes the ETag; a path that has since gone bad gets its 404/415 instead
 // of the stale cached image.
 func (ts *TerminalServer) backgroundHandler(w http.ResponseWriter, r *http.Request) {
-	if !validateToken(r.URL.Query().Get("token"), ts.Token) {
+	// A tab opened with a session token carries that token here, and the
+	// image URL names no session. Accepting any live session's token grants
+	// nothing new: that token already gets the run token on attach.
+	token := r.URL.Query().Get("token")
+	if !validateToken(token, ts.Token) && (ts.Sessions == nil || !ts.Sessions.AnyValidSessionToken(token)) {
 		rejectBackground(w, r, http.StatusForbidden, "invalid or missing token")
 		return
 	}

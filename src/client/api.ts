@@ -1,4 +1,7 @@
 import {
+    isCreatedSession,
+    isSessionInfo,
+    isSessionList,
     isThemeActivateResponse,
     isEditProfileResponse,
     isExportThemeResponse,
@@ -7,7 +10,10 @@ import {
     isThemeLists,
 } from "./types.ts";
 import type {
+    CreatedSession,
+    CreateSessionRequest,
     ImportThemeResponse,
+    SessionInfo,
     ThemeActivateResponse,
     ThemeLists,
     Palette,
@@ -18,15 +24,36 @@ import type {
     ThemeMetadata,
 } from "./types.ts";
 
+/** The run token set by setApiToken, or null to use the page's own. */
+let runToken: string | null = null;
+
 /**
- * fetch() for the server's JSON API, which requires the page's auth token as an
- * "Authorization: Bearer" header on every endpoint. The token comes from the
- * page's own query string; it is absent in no-auth mode, and under bun test,
- * which has no window, in which case the request goes out unchanged.
+ * Sets the token apiFetch sends, overriding the page's own. A tab opened with a
+ * persistent session's own token gets the run token in the session's "attached"
+ * control message (the token exchange) and passes it here; null goes back to the
+ * page's token.
+ */
+export function setApiToken(token: string | null): void {
+    runToken = token;
+}
+
+/**
+ * apiToken returns the token API calls carry: the one setApiToken set, else the
+ * page's own (`search`, its query string), else null.
+ */
+export function apiToken(search: string): string | null {
+    return runToken ?? new URLSearchParams(search).get("token");
+}
+
+/**
+ * fetch() for the server's JSON API, which requires the run token as an
+ * "Authorization: Bearer" header on every endpoint. The token is apiToken's: from
+ * setApiToken, or the page's own query string; it is absent in no-auth mode, and
+ * under bun test, which has no window, in which case the request goes out unchanged.
  */
 export function apiFetch(input: string, init?: RequestInit): Promise<Response> {
     const search = typeof window !== "undefined" ? (window.location?.search ?? "") : "";
-    const token = new URLSearchParams(search).get("token");
+    const token = apiToken(search);
     if (!token) return init ? fetch(input, init) : fetch(input);
     const headers = new Headers(init?.headers);
     headers.set("Authorization", `Bearer ${token}`);
@@ -330,4 +357,61 @@ export async function postDeleteTheme(name: string): Promise<ThemeLists> {
     const parsed: unknown = await res.json();
     if (!isThemeLists(parsed)) throw new Error(`Unexpected delete-theme response shape`);
     return { themeNames: parsed.themeNames, themes: parsed.themes };
+}
+
+/** The /sessions/<name> path for a session id or nickname. */
+export function sessionPath(name: string): string {
+    return `/sessions/${encodeURIComponent(name)}`;
+}
+
+/** GETs /sessions: every live session, oldest first. */
+export async function getSessions(): Promise<SessionInfo[]> {
+    const res = await apiFetch("/sessions");
+    if (!res.ok) await throwResponseReason(res, "Failed to list sessions");
+    const parsed: unknown = await res.json();
+    if (!isSessionList(parsed)) throw new Error("Unexpected sessions response shape");
+    return parsed;
+}
+
+/**
+ * POSTs to /sessions to start a persistent session. Resolves to the session and its
+ * own token, which its URL carries; throws the server's reason on failure (e.g. the
+ * nickname is taken).
+ */
+export async function postCreateSession(req: CreateSessionRequest = {}): Promise<CreatedSession> {
+    const res = await apiFetch("/sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(req),
+    });
+    if (!res.ok) await throwResponseReason(res, "Failed to create session");
+    const parsed: unknown = await res.json();
+    if (!isCreatedSession(parsed)) throw new Error("Unexpected create-session response shape");
+    return parsed;
+}
+
+/**
+ * PATCHes /sessions/<name> to set the session's nickname ("" clears it). name is an
+ * id or a nickname. Throws the server's reason on failure (e.g. another running
+ * session has that nickname).
+ */
+export async function patchSessionNickname(name: string, nickname: string): Promise<SessionInfo> {
+    const res = await apiFetch(sessionPath(name), {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ nickname }),
+    });
+    if (!res.ok) await throwResponseReason(res, `Failed to rename session "${name}"`);
+    const parsed: unknown = await res.json();
+    if (!isSessionInfo(parsed)) throw new Error("Unexpected rename-session response shape");
+    return parsed;
+}
+
+/**
+ * DELETEs /sessions/<name> to kill the session. name is an id or a nickname. The
+ * session leaves the list once it has ended, which the sessions broadcast reports.
+ */
+export async function deleteSession(name: string): Promise<void> {
+    const res = await apiFetch(sessionPath(name), { method: "DELETE" });
+    if (!res.ok) await throwResponseReason(res, `Failed to end session "${name}"`);
 }

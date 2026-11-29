@@ -308,6 +308,8 @@ func (m *SessionManager) scanRecord(rec SessionRecord) scanOutcome {
 			Socket:    rec.Socket,
 			PID:       hello.PID,
 			CreatedAt: hello.CreatedAt,
+			Cols:      hello.Cols,
+			Rows:      hello.Rows,
 		}
 		token := rec.Token
 		if token == "" {
@@ -393,4 +395,51 @@ func (m *SessionManager) scanRecord(rec SessionRecord) scanOutcome {
 	}
 	Warnf("session %s: its host (pid %d) is not responding (%v); it can only be killed", rec.ID, rec.PID, err)
 	return scanNotResponding
+}
+
+// reconnect handles a persistent session whose connection to its host
+// dropped without an exited message while the server runs, after watch
+// has taken it out of the list. A host that answers a new hello is adopted
+// again; one that is alive but doesn't answer is listed as not responding,
+// kill only; one that is gone is logged as ended and its file deleted. So a
+// session whose host may still be running is never left unlisted.
+func (m *SessionManager) reconnect(info SessionInfo, token string) {
+	id := info.ID
+	rs, hello, err := m.opts.Dial(info.Socket)
+	if err == nil && hello.ID != id {
+		_ = rs.Close()
+		err = fmt.Errorf("the host at %s is session %s", info.Socket, hello.ID)
+	}
+	if err == nil {
+		info.Nickname, info.PID, info.Cols, info.Rows = hello.Nickname, hello.PID, hello.Cols, hello.Rows
+		info.ClientID, info.State = "", sessionStateNone
+		if aerr := m.adopt(rs, info, token); aerr != nil {
+			_ = rs.Close()
+			Warnf("session %s: reconnect: %v", id, aerr)
+			return
+		}
+		Infof("session %s: reconnected to its host", id)
+		return
+	}
+	switch m.opts.HostProcess(info.PID, id) {
+	case hostProcessGone, hostProcessOther:
+		Infof("session %s %q (%s) ended with exit code unknown at %s: lost the connection to its host",
+			id, info.Nickname, info.Mode, time.Now().Format(time.RFC3339))
+		removeStaleSocket(info.Socket)
+		m.removeRecord(id)
+		return
+	}
+	sig := syscall.SIGKILL
+	state := SessionNotResp
+	if IsVersionMismatch(err) {
+		sig, state = syscall.SIGTERM, SessionOldHost
+	}
+	info.ClientID, info.State = "", state
+	sess := newUnreachableSession(id, info.PID, sig, m.opts.HostProcess, m.opts.PollInterval)
+	if aerr := m.adopt(sess, info, token); aerr != nil {
+		sess.close()
+		Warnf("session %s: %v", id, aerr)
+		return
+	}
+	Warnf("session %s: its host (pid %d) is not responding (%v); it can only be killed", id, info.PID, err)
 }

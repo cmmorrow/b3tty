@@ -6,7 +6,10 @@
  */
 import THEMES from "b3tty:builtin-themes";
 import type {
+    CreatedSession,
+    CreateSessionRequest,
     EditProfileResponse,
+    SessionInfo,
     ExportThemeResponse,
     ImportThemeResponse,
     Palette,
@@ -297,4 +300,112 @@ export async function postSettings(s: SettingsConfig): Promise<SettingsConfig> {
     await wait(300);
     settings = structuredClone(s);
     return structuredClone(settings);
+}
+
+/** Live sessions, so session UI can be previewed with each state. */
+let sessions: SessionInfo[] = [
+    {
+        id: "3f9a0c12",
+        nickname: "builder",
+        mode: "persistent",
+        profile: "default",
+        state: "attached",
+        attached: true,
+        createdAt: "2026-11-28T09:15:00Z",
+        cols: 120,
+        rows: 36,
+    },
+    {
+        id: "7d21be04",
+        nickname: "",
+        mode: "persistent",
+        profile: "default",
+        state: "detached",
+        attached: false,
+        createdAt: "2026-11-28T14:02:00Z",
+        cols: 80,
+        rows: 24,
+    },
+    {
+        id: "a0c4e981",
+        nickname: "",
+        mode: "quick",
+        profile: "default",
+        state: "attached",
+        attached: true,
+        createdAt: "2026-11-29T08:40:00Z",
+        cols: 100,
+        rows: 30,
+    },
+    {
+        id: "c5e7f310",
+        nickname: "old-shell",
+        mode: "persistent",
+        profile: "default",
+        state: "needs-old-version",
+        attached: false,
+        createdAt: "2026-11-20T18:30:00Z",
+        cols: 80,
+        rows: 24,
+    },
+];
+
+export function setApiToken(_token: string | null): void {}
+
+export function sessionPath(name: string): string {
+    return `/sessions/${encodeURIComponent(name)}`;
+}
+
+function findSession(name: string): SessionInfo {
+    const s = sessions.find((x) => x.id === name) ?? sessions.find((x) => x.nickname !== "" && x.nickname === name);
+    if (!s) throw new Error(`no running session is named "${name}"`);
+    return s;
+}
+
+export async function getSessions(): Promise<SessionInfo[]> {
+    await wait();
+    return structuredClone(sessions);
+}
+
+export async function postCreateSession(req: CreateSessionRequest = {}): Promise<CreatedSession> {
+    await wait(300);
+    const nickname = req.nickname ?? "";
+    if (nickname !== "" && sessions.some((s) => s.nickname === nickname)) {
+        throw new Error(`nickname is already used by a running session: "${nickname}"`);
+    }
+    const s: SessionInfo = {
+        id: Math.floor(Math.random() * 0xffffffff)
+            .toString(16)
+            .padStart(8, "0"),
+        nickname,
+        mode: "persistent",
+        profile: req.profile ?? "default",
+        state: "detached",
+        attached: false,
+        createdAt: new Date().toISOString(),
+        cols: req.cols ?? 80,
+        rows: req.rows ?? 24,
+    };
+    sessions = [...sessions, s];
+    return { ...structuredClone(s), token: "mock-session-token" };
+}
+
+export async function patchSessionNickname(name: string, nickname: string): Promise<SessionInfo> {
+    await wait(300);
+    const s = findSession(name);
+    if (nickname !== "" && sessions.some((x) => x !== s && x.nickname === nickname)) {
+        throw new Error(`nickname is already used by a running session: "${nickname}"`);
+    }
+    s.nickname = nickname;
+    return structuredClone(s);
+}
+
+export async function deleteSession(name: string): Promise<void> {
+    await wait(300);
+    const s = findSession(name);
+    sessions = sessions.filter((x) => x !== s);
+}
+
+export function apiToken(_search: string): string | null {
+    return null;
 }

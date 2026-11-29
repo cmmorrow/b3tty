@@ -214,6 +214,8 @@ func (ts *TerminalServer) apiRoutes() map[string]http.HandlerFunc {
 		"/edit-profile":   ts.editProfileHandler,
 		"/delete-profile": ts.deleteProfileHandler,
 		"/settings":       ts.settingsHandler,
+		"/sessions":       ts.sessionsHandler,
+		"/sessions/":      ts.sessionsHandler,
 	}
 }
 
@@ -222,8 +224,14 @@ func (ts *TerminalServer) apiRoutes() map[string]http.HandlerFunc {
 // code for every user: the page (/), the WebSocket (/ws), and the background
 // image (/background) take it as a ?token= query parameter, since an <img>,
 // CSS url(), or WebSocket can't set headers, and check it themselves; the API
-// routes take it as a header via requireToken.
+// routes take it as a header via requireToken. / and /ws also accept a
+// persistent session's own token for that session (pageTokenValid), and
+// /background any live session's token. newMux also points the session
+// manager's change notifications at the sessions broadcast.
 func (ts *TerminalServer) newMux() *http.ServeMux {
+	if ts.Sessions != nil {
+		ts.Sessions.OnChange(ts.broadcastSessions)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", ts.displayTermHandler)
 	mux.HandleFunc("/assets/", assetsHandler)

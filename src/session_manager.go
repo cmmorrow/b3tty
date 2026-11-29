@@ -60,6 +60,13 @@ type SessionManager struct {
 	mu       sync.Mutex
 	sessions map[string]*managedSession
 	closed   bool
+	onChange func()
+
+	// changed wakes the goroutine OnChange starts. It holds at most one
+	// pending wake-up, so a burst of changes runs onChange once or twice,
+	// never once per change, and the last run sees the final state.
+	changed    chan struct{}
+	changeOnce sync.Once
 }
 
 // managedSession is one entry. attachMu serializes attaches and detaches,
@@ -95,6 +102,8 @@ type SessionInfo struct {
 	Socket    string
 	PID       int
 	CreatedAt time.Time
+	// Cols and Rows are the pty's size, as last set through the manager.
+	Cols, Rows uint16
 	// State is attached or detached, or for a session whose host can only
 	// be killed, not-responding or needs-old-version.
 	State SessionState
@@ -127,7 +136,36 @@ func NewSessionManager(opts SessionManagerOptions) *SessionManager {
 	if opts.PollInterval <= 0 {
 		opts.PollInterval = UNREACHABLE_SESSION_POLL_INTERVAL
 	}
-	return &SessionManager{opts: opts, sessions: make(map[string]*managedSession)}
+	return &SessionManager{opts: opts, sessions: make(map[string]*managedSession), changed: make(chan struct{}, 1)}
+}
+
+// OnChange sets f to run whenever the session list changes: a session is
+// created, adopted, renamed, attached, detached or removed. f runs on its
+// own goroutine, never under the manager's locks, so it may call List.
+func (m *SessionManager) OnChange(f func()) {
+	m.mu.Lock()
+	m.onChange = f
+	m.mu.Unlock()
+	m.changeOnce.Do(func() {
+		go func() {
+			for range m.changed {
+				m.mu.Lock()
+				f := m.onChange
+				m.mu.Unlock()
+				if f != nil {
+					f()
+				}
+			}
+		}()
+	})
+}
+
+// notify schedules a run of the OnChange function without blocking.
+func (m *SessionManager) notify() {
+	select {
+	case m.changed <- struct{}{}:
+	default:
+	}
 }
 
 // Create starts a session in a new host and writes its registry file. If a
@@ -141,7 +179,7 @@ func (m *SessionManager) Create(o NewSessionOptions) (SessionInfo, Session, erro
 	if err != nil {
 		return SessionInfo{}, nil, err
 	}
-	info := SessionInfo{ID: id, Mode: o.Mode, Nickname: o.Nickname, Profile: o.ProfileName}
+	info := SessionInfo{ID: id, Mode: o.Mode, Nickname: o.Nickname, Profile: o.ProfileName, Cols: o.Cols, Rows: o.Rows}
 
 	sess, err := m.spawn(id, o, &info)
 	if err != nil {
@@ -201,6 +239,7 @@ func (m *SessionManager) Create(o NewSessionOptions) (SessionInfo, Session, erro
 	m.mu.Unlock()
 
 	go m.watch(id, ms)
+	m.notify()
 	return withState(info), sess, nil
 }
 
@@ -230,6 +269,7 @@ func (m *SessionManager) adopt(sess Session, info SessionInfo, token string) err
 		_ = rs.Rename("")
 	}
 	go m.watch(info.ID, ms)
+	m.notify()
 	return nil
 }
 
@@ -332,11 +372,15 @@ func (m *SessionManager) watch(id string, ms *managedSession) {
 		delete(m.sessions, id)
 	}
 	info := ms.info
+	closed := m.closed
 	m.mu.Unlock()
+	defer m.notify()
 
 	ended := true
+	dropped := false
 	if rs, ok := sess.(*RemoteSession); ok {
 		ended = rs.gotExited()
+		dropped = !ended && !rs.wasClosed()
 	}
 	switch {
 	case ended:
@@ -351,6 +395,11 @@ func (m *SessionManager) watch(id string, ms *managedSession) {
 	case info.Mode == SessionQuick:
 		// A quick host ends when its owner connection does.
 		Debugf("session %s: quick session closed", id)
+	case dropped && !closed:
+		// The connection broke but the host may still be running: dial it
+		// again, or list it as kill-only, so it never goes unlisted.
+		m.reconnect(info, ms.token)
+		return
 	default:
 		Debugf("session %s: disconnected from its host; keeping its registry file", id)
 		return
@@ -401,6 +450,63 @@ func (m *SessionManager) ValidSessionToken(id, token string) bool {
 	return ok && token != "" && validateToken(token, want)
 }
 
+// AnyValidSessionToken reports whether token is some live persistent
+// session's own token, comparing it with every one in constant time.
+func (m *SessionManager) AnyValidSessionToken(token string) bool {
+	if token == "" {
+		return false
+	}
+	m.mu.Lock()
+	tokens := make([]string, 0, len(m.sessions))
+	for _, ms := range m.sessions {
+		if ms.token != "" {
+			tokens = append(tokens, ms.token)
+		}
+	}
+	m.mu.Unlock()
+	found := false
+	for _, want := range tokens {
+		if validateToken(token, want) {
+			found = true
+		}
+	}
+	return found
+}
+
+// Resolve returns the id of the live session that name names: a session
+// id, or else a session's nickname.
+func (m *SessionManager) Resolve(name string) (string, bool) {
+	if name == "" {
+		return "", false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.sessions[name]; ok {
+		return name, true
+	}
+	for id, ms := range m.sessions {
+		if ms.info.Nickname == name {
+			return id, true
+		}
+	}
+	return "", false
+}
+
+// Resize resizes session id's pty and records its new size.
+func (m *SessionManager) Resize(id string, cols, rows uint16) error {
+	ms, err := m.get(id)
+	if err != nil {
+		return err
+	}
+	if err := ms.sess.Resize(cols, rows); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	ms.info.Cols, ms.info.Rows = cols, rows
+	m.mu.Unlock()
+	return nil
+}
+
 // List describes every live session, oldest first.
 func (m *SessionManager) List() []SessionInfo {
 	m.mu.Lock()
@@ -434,12 +540,13 @@ func (m *SessionManager) Attach(id, clientID string, w io.Writer, onTakeover fun
 		return nil, err
 	}
 	m.mu.Lock()
-	prev, notify := ms.info.ClientID, ms.onTakeover
+	prev, takenOver := ms.info.ClientID, ms.onTakeover
 	ms.info.ClientID, ms.onTakeover = clientID, onTakeover
 	m.mu.Unlock()
-	if prev != "" && prev != clientID && notify != nil {
-		notify()
+	if prev != "" && prev != clientID && takenOver != nil {
+		takenOver()
 	}
+	m.notify()
 	return replay, nil
 }
 
@@ -460,6 +567,7 @@ func (m *SessionManager) Detach(id, clientID string) {
 	m.mu.Unlock()
 	if ours {
 		ms.sess.Detach()
+		m.notify()
 	}
 }
 
@@ -472,12 +580,17 @@ func (m *SessionManager) Rename(id, nickname string) error {
 		m.mu.Unlock()
 		return fmt.Errorf("%w: %s", ErrSessionNotFound, id)
 	}
+	if _, ok := ms.sess.(*unreachableSession); ok {
+		m.mu.Unlock()
+		return fmt.Errorf("session %s: %w", id, ErrSessionKillOnly)
+	}
 	if err := m.checkAddLocked(id, nickname); err != nil && !errors.Is(err, ErrSessionManagerClosed) {
 		m.mu.Unlock()
 		return err
 	}
 	ms.info.Nickname = nickname
 	m.mu.Unlock()
+	defer m.notify()
 	if rs, ok := ms.sess.(*RemoteSession); ok {
 		return rs.Rename(nickname)
 	}
