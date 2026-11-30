@@ -93,17 +93,17 @@ func newWSOutput(client *wsClient) *wsOutput {
 }
 
 // start sends the replay, then any output held back, then lets output
-// through.
+// through. The replay is always one binary message, even when empty, so the
+// tab knows which message it is.
 func (o *wsOutput) start(replay []byte) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.started = true
-	for _, p := range [][]byte{replay, o.pending} {
-		if len(p) > 0 {
-			if err := o.send(p); err != nil {
-				break
-			}
-		}
+	if replay == nil {
+		replay = []byte{}
+	}
+	if err := o.send(replay); err == nil && len(o.pending) > 0 {
+		_ = o.send(o.pending)
 	}
 	o.pending = nil
 }

@@ -498,9 +498,26 @@ export function replayText(replay: string, altScreenAtEnd: boolean): string {
     return replayStartsInAltScreen(replay, altScreenAtEnd) ? ALT_SCREEN_ON + replay : replay;
 }
 
-/** How long after attaching the resize nudge starts, and how long it holds the nudged size. */
-export const RESIZE_NUDGE_DELAY_MS = 50;
+/** How long the resize nudge holds the nudged size before going back. */
 export const RESIZE_NUDGE_HOLD_MS = 100;
+
+/**
+ * Wraps socket for keyboard input (initTerm's onData), dropping whatever is sent
+ * while paused() is true. Used while the replay is written: replayed output holds
+ * the queries programs sent long ago (device attributes, cursor position, colors,
+ * mode reports), and xterm.js answers each one through onData, which would type
+ * those answers into whatever is running now.
+ */
+export function gatedSocket(socket: SocketLike, paused: () => boolean): SocketLike {
+    return {
+        get readyState() {
+            return socket.readyState;
+        },
+        send(data: string) {
+            if (!paused()) socket.send(data);
+        },
+    };
+}
 
 /**
  * Builds the optional debug timing hooks used to measure keypress round-trip latency.
@@ -1051,8 +1068,12 @@ export async function main(config: TermConfig): Promise<void> {
     };
     let decoder = new TextDecoder("utf-8");
     // Set by "attached" to the server's alternate-screen flag until the replay,
-    // the next binary message, has been written.
+    // the next binary message (always sent, even empty), has been written.
     let replayAltScreen: boolean | null = null;
+    // True from "attached" until xterm has parsed the replay; keyboard input,
+    // including xterm's answers to replayed queries, is dropped meanwhile.
+    let replaying = false;
+    const inputSocket = gatedSocket(currentSocket, () => replaying);
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     // Filled in once the components chunk has loaded; render() waits for it.
     let ui: { dialog: B3ttyDialog; badge: (HTMLElement & B3ttySessionBadge) | null } | null = null;
@@ -1071,19 +1092,17 @@ export async function main(config: TermConfig): Promise<void> {
         }
     };
 
-    // The resize nudge: after attaching, resize the pty to a slightly different
-    // size and back, so a full-screen program redraws over the replay. Client
-    // side, since only the tab knows when the replay has been drawn and what
-    // size it is now; the server already resizes to the size on the /ws URL.
+    // The resize nudge: once the replay has been drawn, resize the pty to a
+    // slightly different size and back, so a full-screen program redraws over
+    // it. Client side, since only the tab knows when the replay has been drawn
+    // and what size it is now; the server already resizes to the /ws URL's size.
     const nudgeSize = (ws: WebSocket) => {
+        if (socket !== ws) return;
+        const nudged = nudgedSize(term.cols, term.rows);
+        sendResizeMessage(currentSocket, nudged.cols, nudged.rows);
         setTimeout(() => {
-            if (socket !== ws) return;
-            const nudged = nudgedSize(term.cols, term.rows);
-            sendResizeMessage(currentSocket, nudged.cols, nudged.rows);
-            setTimeout(() => {
-                if (socket === ws) sendResizeMessage(currentSocket, term.cols, term.rows);
-            }, RESIZE_NUDGE_HOLD_MS);
-        }, RESIZE_NUDGE_DELAY_MS);
+            if (socket === ws) sendResizeMessage(currentSocket, term.cols, term.rows);
+        }, RESIZE_NUDGE_HOLD_MS);
     };
 
     const onSession = (msg: SessionControl, ws: WebSocket) => {
@@ -1094,8 +1113,8 @@ export async function main(config: TermConfig): Promise<void> {
                 term.reset();
                 decoder = new TextDecoder("utf-8");
                 replayAltScreen = msg.altScreen ?? false;
+                replaying = true;
                 dispatch({ type: "attached", session: msg.session });
-                if (conn.persistent) nudgeSize(ws);
                 return;
             case "taken-over":
                 return dispatch({ type: "taken-over" });
@@ -1124,14 +1143,21 @@ export async function main(config: TermConfig): Promise<void> {
         ws.binaryType = "arraybuffer";
         socket = ws;
         replayAltScreen = null;
+        replaying = false;
         ws.onmessage = (event) => {
             if (socket !== ws) return;
             if (replayAltScreen !== null && event.data instanceof ArrayBuffer) {
                 const replay = decoder.decode(event.data, { stream: true });
                 const text = replayText(replay, replayAltScreen);
                 replayAltScreen = null;
-                if (writeCallback !== undefined) term.write(text, writeCallback);
-                else term.write(text);
+                // The callback runs once xterm has parsed the replay, and with it
+                // answered any queries in it.
+                term.write(text, () => {
+                    if (socket !== ws) return;
+                    replaying = false;
+                    writeCallback?.();
+                    if (conn.persistent) nudgeSize(ws);
+                });
                 return;
             }
             handleSocketMessage(
@@ -1212,7 +1238,7 @@ export async function main(config: TermConfig): Promise<void> {
     render();
 
     const bellElement = requireElement("bell");
-    initTerm(term, currentSocket, bellElement, onBeforeSend);
+    initTerm(term, inputSocket, bellElement, onBeforeSend);
 
     const menuBarEl = document.getElementById("menubar");
     if (menuBarEl) {

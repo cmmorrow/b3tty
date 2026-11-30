@@ -9,6 +9,7 @@ import {
     buildWsUrl,
     handleSocketMessage,
     replayText,
+    gatedSocket,
     ALT_SCREEN_ON,
     applyTerminalSettings,
     sendResizeMessage,
@@ -1370,6 +1371,30 @@ describe("applyThemeBroadcast", () => {
         expect(() =>
             applyThemeBroadcast("dracula", { hasBackgroundImage: false }, term, null, { current: "" })
         ).not.toThrow();
+    });
+});
+
+// ---------------------------------------------------------------------------
+// gatedSocket
+// ---------------------------------------------------------------------------
+
+describe("gatedSocket", () => {
+    it("drops input while paused and passes it through otherwise", () => {
+        const sent: string[] = [];
+        const socket = { readyState: 1, send: (d: string) => sent.push(d) };
+        let paused = true;
+        const gated = gatedSocket(socket, () => paused);
+        gated.send("\x1b[?62;4;9;22c"); // xterm answering a replayed DA1 query
+        paused = false;
+        gated.send("ls\r");
+        expect(sent).toEqual(["ls\r"]);
+    });
+
+    it("reports the wrapped socket's state as it changes", () => {
+        const socket = { readyState: 0, send: () => {} };
+        const gated = gatedSocket(socket, () => false);
+        socket.readyState = 1;
+        expect(gated.readyState).toBe(1);
     });
 });
 

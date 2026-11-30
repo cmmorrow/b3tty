@@ -475,6 +475,34 @@ func TestTerminalHandlerAttach(t *testing.T) {
 		assert.True(t, tab2.waitOutput("remember me"), "the replay")
 	})
 
+	t.Run("the replay is always the first binary message after attached, even empty", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		c := s.create(t, "") // cat prints nothing until it reads input
+		_, ch, _, err := dialWS(t, s.wsURL(url.Values{"session": {c.ID}, "token": {c.Token}}))
+		require.NoError(t, err)
+		var sawAttached bool
+		timeout := time.After(hostWait)
+		for {
+			select {
+			case m, ok := <-ch:
+				require.True(t, ok, "closed before the replay")
+				if m.text {
+					var msg map[string]any
+					require.NoError(t, json.Unmarshal(m.data, &msg))
+					if msg["type"] == "session" && msg["state"] == "attached" {
+						sawAttached = true
+					}
+					continue
+				}
+				require.True(t, sawAttached, "the replay comes after attached")
+				assert.Empty(t, m.data, "nothing to replay yet")
+				return
+			case <-timeout:
+				t.Fatal("no replay message")
+			}
+		}
+	})
+
 	t.Run("tells a re-attaching tab when the replay leaves the alternate screen on", func(t *testing.T) {
 		s := newSessionTestServer(t)
 		c := s.create(t, "")
