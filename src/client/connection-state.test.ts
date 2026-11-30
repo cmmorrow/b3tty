@@ -66,6 +66,19 @@ describe("connectionReducer: quick tab", () => {
     });
 });
 
+describe("connectionReducer: a tab that names no session", () => {
+    it("becomes persistent when the server opened a persistent session for it", () => {
+        const s = run(quick(), { type: "attached", session: info({ nickname: "" }) });
+        expect(s).toMatchObject({ phase: "attached", persistent: true, session: "3f9a0c12" });
+        expect(run(s, { type: "socket-closed", clean: false })).toMatchObject({ phase: "reconnecting", attempt: 1 });
+    });
+
+    it("stays quick for a quick session", () => {
+        const s = run(quick(), { type: "attached", session: info({ mode: "quick" }) });
+        expect(s).toMatchObject({ phase: "attached", persistent: false, session: "" });
+    });
+});
+
 describe("connectionReducer: persistent tab", () => {
     it("tracks the session by id once attached, whatever name the URL used", () => {
         const s = run(persistent("work"), { type: "attached", session: info({ nickname: "work" }) });
@@ -237,6 +250,11 @@ describe("sessionSearch", () => {
         expect(sessionSearch("?session=work&token=tok&profile=p", "3f9a0c12")).toBe(
             "?session=3f9a0c12&token=tok&profile=p"
         );
+    });
+
+    it("replaces the page's token with the session's own when given", () => {
+        expect(sessionSearch("?token=run", "3f9a0c12", "own")).toBe("?token=own&session=3f9a0c12");
+        expect(sessionSearch("?token=run", "3f9a0c12")).toBe("?token=run&session=3f9a0c12");
     });
 
     it("adds the session to a query without one", () => {

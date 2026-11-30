@@ -23,6 +23,7 @@ const SETTINGS: SettingsConfig = {
         columns: 80,
         ligatures: false,
         translucentShades: false,
+        defaultSession: "quick" as const,
     },
 };
 const OPENED: SettingsEditorAction = { type: "opened", settings: SETTINGS };
@@ -74,6 +75,17 @@ describe("reduceSettingsEditor", () => {
         expect(autoResizeChanged(s)).toBe(false);
         expect(serverSettingsChanged(s)).toBe(false);
         expect(settingsFromForm(s.form).terminal.translucentShades).toBe(true);
+    });
+
+    test("changing New Tabs Open can be saved without a restart and is sent on save", () => {
+        expect(run(OPENED).form.defaultSession).toBe("quick");
+        const s = run(OPENED, { type: "fieldChanged", field: "defaultSession", value: "persistent" });
+        expect(canSaveSettings(s)).toBe(true);
+        expect(autoResizeChanged(s)).toBe(false);
+        expect(serverSettingsChanged(s)).toBe(false);
+        expect(settingsFromForm(s.form).terminal.defaultSession).toBe("persistent");
+        const back = reduceSettingsEditor(s, { type: "fieldChanged", field: "defaultSession", value: "quick" });
+        expect(canSaveSettings(back)).toBe(false);
     });
 
     test("an invalid value disables OK and says why", () => {

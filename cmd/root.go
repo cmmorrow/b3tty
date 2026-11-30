@@ -159,6 +159,7 @@ func initConfig() {
 			Columns:           columns,
 			Ligatures:         ligatures,
 			TranslucentShades: translucentShades,
+			DefaultSession:    src.DefaultSessionMode(defaultSession),
 		},
 	}
 
@@ -206,6 +207,9 @@ func initConfig() {
 	}
 	if !startCmd.Flags().Changed("auto-resize") {
 		autoResize = cfg.Terminal.AutoResize
+	}
+	if !startCmd.Flags().Changed("default-session") {
+		defaultSession = string(cfg.Terminal.DefaultSession)
 	}
 	// font-family, font-size, ligatures, and translucent-shades have no corresponding start flag
 	// (CLI setting was deprecated for the first two — see startCmd's init()),

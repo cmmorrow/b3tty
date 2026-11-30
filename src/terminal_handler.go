@@ -139,7 +139,8 @@ func (o *wsOutput) send(p []byte) error {
 //   - "attached": sent once the tab is attached, before any output (the
 //     replay follows), with the session's description and, for a
 //     persistent session, the current run token: the token exchange, so a
-//     tab opened with only its session's token can make REST calls.
+//     tab opened with only its session's token can make REST calls. A
+//     persistent session this /ws created also carries its own token.
 //   - "taken-over": another tab attached to the session; the WebSocket
 //     closes next, and the tab must not reconnect on its own.
 //   - "exited": the shell ended, with its exit code (-1 for a signal).
@@ -150,6 +151,10 @@ type sessionControl struct {
 	State    string       `json:"state"`
 	Session  *sessionJSON `json:"session,omitempty"`
 	RunToken string       `json:"runToken,omitempty"`
+	// SessionToken is the session's own token, on "attached" only when this
+	// /ws created the persistent session (default-session: persistent): the
+	// tab puts it in its URL in place of the run token it was opened with.
+	SessionToken string `json:"sessionToken,omitempty"`
 	// AltScreen is set on "attached" when the replay leaves the alternate
 	// screen on, so the tab can turn it on first if the replay no longer
 	// holds the sequence that did (it was trimmed off the buffer's front).
@@ -176,10 +181,11 @@ func writeControl(client *wsClient, msg any) {
 // terminalHandler upgrades the HTTP connection to a WebSocket and bridges it
 // to a Session from ts.Sessions (normally in a session host process).
 //
-// Without ?session=, it creates a quick session running the active
-// profile's shell under a pty sized to the "cols"/"rows" query parameters
-// (falling back to DEFAULT_COLS/DEFAULT_ROWS via parseSizeParams). Closing
-// the WebSocket kills it.
+// Without ?session=, it creates a session running the active profile's
+// shell under a pty sized to the "cols"/"rows" query parameters (falling
+// back to DEFAULT_COLS/DEFAULT_ROWS via parseSizeParams): a quick one, which
+// closing the WebSocket kills, or with default-session: persistent a
+// persistent one, which closing the WebSocket only detaches.
 //
 // With ?session=<id or nickname>, it attaches to that persistent session,
 // taking it over from any tab already attached, and resizes it to
@@ -248,23 +254,40 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 	spawnStart := time.Now()
 	var sess Session
 	var info SessionInfo
+	// created is set when this handler started a persistent session (the
+	// default-session setting), whose own token the tab then gets so its URL
+	// can name the session and outlive the run token.
+	created := false
 	if attachID == "" {
 		ts.StateMu.RLock()
 		profileName := ts.ProfileName
 		profile := ts.Profiles[profileName]
+		mode := SessionQuick
+		if ts.Client != nil && ts.Client.DefaultSession == SESSION_MODE_PERSISTENT {
+			mode = SessionPersistent
+		}
 		ts.StateMu.RUnlock()
 
-		info, sess, err = ts.Sessions.Create(NewSessionOptions{
-			Mode:        SessionQuick,
+		opts := NewSessionOptions{
+			Mode:        mode,
 			ProfileName: profileName,
 			Profile:     profile,
 			Cols:        orgCols,
 			Rows:        orgRows,
-		})
+		}
+		info, sess, err = ts.Sessions.Create(opts)
+		if err != nil && mode == SessionPersistent {
+			// A persistent session needs its own host; the tab still gets a
+			// shell, as a quick session (which can run in-process).
+			Warnf("start persistent session: %v; opening a quick session instead", err)
+			opts.Mode = SessionQuick
+			info, sess, err = ts.Sessions.Create(opts)
+		}
 		if err != nil {
 			Errorf("start session: %v", err)
 			return
 		}
+		created = info.Mode == SessionPersistent
 	} else {
 		var ok bool
 		if sess, info, ok = ts.Sessions.Get(attachID); !ok {
@@ -321,6 +344,9 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 	}
 	if persistent {
 		attached.RunToken = ts.Token
+	}
+	if created {
+		attached.SessionToken, _ = ts.Sessions.SessionToken(info.ID)
 	}
 	writeControl(client, attached)
 	out.start(replay)

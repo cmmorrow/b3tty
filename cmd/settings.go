@@ -30,6 +30,7 @@ var (
 	setAutoResize        bool
 	setLigatures         bool
 	setTranslucentShades bool
+	setDefaultSession    string
 	setRows              int
 	setColumns           int
 	editEditor           string
@@ -56,6 +57,7 @@ var settingsGetCmd = &cobra.Command{
 		fmt.Fprintf(w, "  auto-resize:\t%v\n", autoResize)
 		fmt.Fprintf(w, "  ligatures:\t%v\n", ligatures)
 		fmt.Fprintf(w, "  translucent-shades:\t%v\n", translucentShades)
+		fmt.Fprintf(w, "  default-session:\t%s\n", defaultSession)
 		if configKeys.Has("terminal.rows") {
 			fmt.Fprintf(w, "  rows:\t%d\n", rows)
 		}
@@ -75,7 +77,8 @@ explicitly provide are changed; all other settings keep their current values.
 Server settings (--port, --no-auth, --no-browser) and terminal dimensions
 (--rows, --columns) require a server restart to take effect. Font,
 font-size, ligatures, and translucent-shades apply to live sessions
-immediately.`,
+immediately. default-session applies to tabs opened afterwards; it never
+changes a session that is already open.`,
 	Run: func(cmd *cobra.Command, args []string) {
 		if !anySettingFlagChanged(cmd) {
 			cmdLog.Fatal("no settings specified; run 'b3tty settings set --help' to see available flags")
@@ -92,6 +95,7 @@ immediately.`,
 		currentAutoResize := autoResize
 		currentLigatures := ligatures
 		currentTranslucentShades := translucentShades
+		currentDefaultSession := defaultSession
 		currentRows := rows
 		currentColumns := columns
 
@@ -122,6 +126,9 @@ immediately.`,
 		if cmd.Flags().Changed("translucent-shades") {
 			currentTranslucentShades = setTranslucentShades
 		}
+		if cmd.Flags().Changed("default-session") {
+			currentDefaultSession = setDefaultSession
+		}
 		if cmd.Flags().Changed("rows") {
 			currentRows = setRows
 		}
@@ -144,6 +151,9 @@ immediately.`,
 		if !src.ValidateShowMenubar(currentShowMenubar) {
 			cmdLog.Fatalf("invalid show-menubar %q: must be one of hover, visible, disable", currentShowMenubar)
 		}
+		if !src.ValidateDefaultSession(currentDefaultSession) {
+			cmdLog.Fatalf("invalid default-session %q: must be quick or persistent", currentDefaultSession)
+		}
 		serverCfg := src.NewSettingsServerConfig(currentPort, currentNoAuth, currentNoBrowser, currentShowMenubar)
 		terminalCfg := src.TerminalClient{
 			FontFamily:        currentFontFamily,
@@ -153,6 +163,7 @@ immediately.`,
 			Columns:           currentColumns,
 			Ligatures:         currentLigatures,
 			TranslucentShades: currentTranslucentShades,
+			DefaultSession:    src.DefaultSessionMode(currentDefaultSession),
 		}
 
 		if err := src.SaveSettingsToConfig(configPath, serverCfg, terminalCfg); err != nil {
@@ -332,7 +343,7 @@ func resolveConfigPath() string {
 }
 
 func anySettingFlagChanged(cmd *cobra.Command) bool {
-	for _, name := range []string{"port", "no-auth", "no-browser", "show-menubar", "font-family", "font-size", "auto-resize", "ligatures", "translucent-shades", "rows", "columns"} {
+	for _, name := range []string{"port", "no-auth", "no-browser", "show-menubar", "font-family", "font-size", "auto-resize", "ligatures", "translucent-shades", "default-session", "rows", "columns"} {
 		if cmd.Flags().Changed(name) {
 			return true
 		}
@@ -355,6 +366,7 @@ func init() {
 	settingsSetCmd.Flags().BoolVar(&setAutoResize, "auto-resize", true, "Auto-resize terminal to fit browser window; when false, rows and columns are used (requires restart)")
 	settingsSetCmd.Flags().BoolVar(&setLigatures, "ligatures", src.DEFAULT_LIGATURES, "Show font ligatures when the font has them")
 	settingsSetCmd.Flags().BoolVar(&setTranslucentShades, "translucent-shades", src.DEFAULT_TRANSLUCENT_SHADES, "Draw the shade characters ░▒▓ as solid blocks at 25%, 50%, and 75% opacity instead of the font's dithered glyphs")
+	settingsSetCmd.Flags().StringVar(&setDefaultSession, "default-session", src.DEFAULT_SESSION_MODE, "The kind of session a new tab opens: quick (ends with the tab) or persistent (outlives it); applies to tabs opened afterwards")
 	settingsSetCmd.Flags().IntVar(&setRows, "rows", src.DEFAULT_ROWS, "Fixed terminal height in rows, minimum 10 (requires restart; ignored when auto-resize is true)")
 	settingsSetCmd.Flags().IntVar(&setColumns, "columns", src.DEFAULT_COLS, "Fixed terminal width in columns, minimum 10 (requires restart; ignored when auto-resize is true)")
 

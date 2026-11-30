@@ -2112,6 +2112,7 @@ describe("applyTerminalSettings", () => {
                 columns: 100,
                 ligatures: true,
                 translucentShades: false,
+                defaultSession: "quick" as const,
             },
             term,
             config
@@ -2156,6 +2157,7 @@ describe("applyTerminalSettings", () => {
                 columns: 100,
                 ligatures: true,
                 translucentShades: false,
+                defaultSession: "quick" as const,
             },
             term,
             config
@@ -3413,6 +3415,7 @@ describe("ligatures", () => {
                 columns: 80,
                 ligatures: true,
                 translucentShades: false,
+                defaultSession: "quick" as const,
             },
             term,
             config
@@ -3435,6 +3438,7 @@ describe("ligatures", () => {
             columns: 80,
             ligatures: false,
             translucentShades: true,
+            defaultSession: "quick" as const,
         };
         applyTerminalSettings(settings, term, config, shades);
         expect(shades.setEnabled).toHaveBeenLastCalledWith(true);

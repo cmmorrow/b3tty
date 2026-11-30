@@ -854,3 +854,71 @@ func TestSessionManagerConnectionDrop(t *testing.T) {
 		assert.False(t, ok)
 	})
 }
+
+// ---------------------------------------------------------------------------
+// default-session
+// ---------------------------------------------------------------------------
+
+func TestTerminalHandlerDefaultSession(t *testing.T) {
+	t.Run("quick: a /ws with no session opens a quick session, with no session token", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		s.ts.Client.DefaultSession = SESSION_MODE_QUICK
+		_, ch, _, err := dialWS(t, s.wsURL(url.Values{"token": {s.ts.Token}}))
+		require.NoError(t, err)
+		attached := newTabReader(ch).control("session", "attached")
+		require.NotNil(t, attached)
+		assert.Equal(t, "quick", attached["session"].(map[string]any)["mode"])
+		assert.Nil(t, attached["sessionToken"])
+		assert.Nil(t, attached["runToken"])
+	})
+
+	t.Run("persistent: a /ws with no session creates a persistent one at the tab's size, which outlives the tab", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		s.ts.Client.DefaultSession = SESSION_MODE_PERSISTENT
+		conn, ch, _, err := dialWS(t, s.wsURL(url.Values{"token": {s.ts.Token}, "cols": {"101"}, "rows": {"33"}}))
+		require.NoError(t, err)
+		attached := newTabReader(ch).control("session", "attached")
+		require.NotNil(t, attached)
+		info := attached["session"].(map[string]any)
+		assert.Equal(t, "persistent", info["mode"])
+		assert.Equal(t, s.ts.Token, attached["runToken"])
+		id := info["id"].(string)
+		token, ok := s.ts.Sessions.SessionToken(id)
+		require.True(t, ok)
+		assert.Equal(t, token, attached["sessionToken"], "the tab gets the session's own token for its URL")
+
+		list := s.list(t)
+		require.Len(t, list, 1)
+		assert.Equal(t, id, list[0].ID)
+		assert.Equal(t, uint16(101), list[0].Cols)
+		assert.Equal(t, uint16(33), list[0].Rows)
+
+		require.NoError(t, conn.Close())
+		require.Eventually(t, func() bool { return sessionState(s.ts, id) == SessionDetached }, hostWait, 10*time.Millisecond,
+			"closing the tab only detaches it")
+
+		// Re-attaching, as the tab's rewritten URL does, gives no session token.
+		_, ch2, _, err := dialWS(t, s.wsURL(url.Values{"session": {id}, "token": {token}}))
+		require.NoError(t, err)
+		again := newTabReader(ch2).control("session", "attached")
+		require.NotNil(t, again)
+		assert.Nil(t, again["sessionToken"])
+	})
+
+	t.Run("a change to the setting never converts an open session", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		s.ts.Client.DefaultSession = SESSION_MODE_QUICK
+		_, ch, _, err := dialWS(t, s.wsURL(url.Values{"token": {s.ts.Token}}))
+		require.NoError(t, err)
+		attached := newTabReader(ch).control("session", "attached")
+		require.NotNil(t, attached)
+		id := attached["session"].(map[string]any)["id"].(string)
+
+		s.ts.StateMu.Lock()
+		s.ts.Client.DefaultSession = SESSION_MODE_PERSISTENT
+		s.ts.StateMu.Unlock()
+		_, info, ok := s.ts.Sessions.Get(id)
+		require.True(t, ok)
+		assert.Equal(t, SessionQuick, info.Mode)
+	})
+}

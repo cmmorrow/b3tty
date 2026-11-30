@@ -355,3 +355,73 @@ func TestSettingsHandlerTranslucentShades(t *testing.T) {
 		})
 	}
 }
+
+func TestSettingsHandlerDefaultSession(t *testing.T) {
+	post := func(t *testing.T, ts *TerminalServer, mode DefaultSessionMode) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := json.Marshal(settingsConfigResponse{
+			Server:   NewSettingsServerConfig(8080, false, false, "hover"),
+			Terminal: TerminalClient{FontSize: 14, AutoResize: true, Rows: 24, Columns: 80, DefaultSession: mode},
+		})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/settings", bytes.NewBuffer(body))
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		w := httptest.NewRecorder()
+		ts.settingsHandler(w, req)
+		return w
+	}
+	newServer := func(t *testing.T) *TerminalServer {
+		ts := newSettingsTestServer()
+		ts.ConfigFile = filepath.Join(t.TempDir(), "conf.yaml")
+		require.NoError(t, os.WriteFile(ts.ConfigFile, []byte("theme: b3tty-dark\n"), 0644))
+		return ts
+	}
+
+	for _, mode := range []DefaultSessionMode{SESSION_MODE_PERSISTENT, SESSION_MODE_QUICK} {
+		t.Run(fmt.Sprintf("POST defaultSession=%s applies, persists, and echoes it", mode), func(t *testing.T) {
+			ts := newServer(t)
+			w := post(t, ts, mode)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			assert.Equal(t, mode, ts.Client.DefaultSession)
+			var resp settingsConfigResponse
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+			assert.Equal(t, mode, resp.Terminal.DefaultSession)
+			data, err := os.ReadFile(ts.ConfigFile)
+			require.NoError(t, err)
+			assert.Contains(t, string(data), fmt.Sprintf("default-session: %s", mode))
+
+			cfg := Config{}
+			_, err = LoadConfig(ts.ConfigFile, &cfg)
+			require.NoError(t, err, "the file it writes loads again")
+			assert.Equal(t, mode, cfg.Terminal.DefaultSession)
+		})
+	}
+
+	t.Run("an absent defaultSession is saved as quick", func(t *testing.T) {
+		ts := newServer(t)
+		w := post(t, ts, "")
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		assert.Equal(t, DefaultSessionMode(SESSION_MODE_QUICK), ts.Client.DefaultSession)
+	})
+
+	t.Run("any other value is a 400 with a reason, and changes nothing", func(t *testing.T) {
+		ts := newServer(t)
+		ts.Client.DefaultSession = SESSION_MODE_QUICK
+		w := post(t, ts, "forever")
+		require.Equal(t, http.StatusBadRequest, w.Code)
+		assert.Contains(t, w.Body.String(), "default-session must be")
+		assert.Equal(t, DefaultSessionMode(SESSION_MODE_QUICK), ts.Client.DefaultSession)
+		data, err := os.ReadFile(ts.ConfigFile)
+		require.NoError(t, err)
+		assert.NotContains(t, string(data), "default-session")
+	})
+
+	t.Run("GET reports it", func(t *testing.T) {
+		ts := newServer(t)
+		ts.Client.DefaultSession = SESSION_MODE_PERSISTENT
+		w := httptest.NewRecorder()
+		ts.settingsHandler(w, httptest.NewRequest(http.MethodGet, "/settings", nil))
+		require.Equal(t, http.StatusOK, w.Code)
+		assert.Contains(t, w.Body.String(), `"defaultSession":"persistent"`)
+	})
+}

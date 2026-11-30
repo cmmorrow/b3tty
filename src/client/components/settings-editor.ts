@@ -1,5 +1,5 @@
 import { postSettings } from "../api.ts";
-import type { SettingsConfig, SettingsServerConfig } from "../types.ts";
+import type { SessionMode, SettingsConfig, SettingsServerConfig } from "../types.ts";
 import {
     BASE_STYLES,
     BUTTON_STYLES,
@@ -54,6 +54,7 @@ if (typeof HTMLElement !== "undefined") {
         #fontSizeInput: HTMLInputElement;
         #ligaturesInput: HTMLInputElement;
         #translucentShadesInput: HTMLInputElement;
+        #defaultSessionInput: HTMLSelectElement;
         #autoResizeInput: HTMLInputElement;
         #rowsInput: HTMLInputElement;
         #columnsInput: HTMLInputElement;
@@ -290,6 +291,25 @@ if (typeof HTMLElement !== "undefined") {
                 )
             );
 
+            this.#defaultSessionInput = document.createElement("select");
+            this.#defaultSessionInput.className = "select-input";
+            for (const [value, label] of [
+                ["quick", "Quick session"],
+                ["persistent", "Persistent session"],
+            ] as [SessionMode, string][]) {
+                const option = document.createElement("option");
+                option.value = value;
+                option.textContent = label;
+                this.#defaultSessionInput.appendChild(option);
+            }
+            terminalPanel.appendChild(
+                this.#makeSettingGroup(
+                    "New Tabs Open",
+                    "The kind of session a new tab starts. A quick session ends when its tab closes; a persistent one keeps running, and a reload or bookmark of the tab re-attaches to it. Applies to tabs opened afterwards.",
+                    this.#defaultSessionInput
+                )
+            );
+
             const divider = document.createElement("div");
             divider.className = "section-divider";
             terminalPanel.appendChild(divider);
@@ -380,6 +400,13 @@ if (typeof HTMLElement !== "undefined") {
                 value,
             }));
             onToggle(this.#autoResizeInput, (value) => ({ type: "fieldChanged", field: "autoResize", value }));
+            this.#defaultSessionInput.addEventListener("change", () =>
+                this.#dispatch({
+                    type: "fieldChanged",
+                    field: "defaultSession",
+                    value: this.#defaultSessionInput.value as SessionMode,
+                })
+            );
             this.#showMenubarInput.addEventListener("change", () =>
                 this.#dispatch({
                     type: "fieldChanged",
@@ -426,6 +453,7 @@ if (typeof HTMLElement !== "undefined") {
             const text: [HTMLInputElement | HTMLSelectElement, string][] = [
                 [this.#portInput, form.port],
                 [this.#showMenubarInput, form.showMenubar],
+                [this.#defaultSessionInput, form.defaultSession],
                 [this.#fontFamilyInput, form.fontFamily],
                 [this.#fontSizeInput, form.fontSize],
                 [this.#rowsInput, form.rows],

@@ -224,6 +224,8 @@ export interface TerminalClient {
     columns: number;
     ligatures: boolean;
     translucentShades: boolean;
+    /** The kind of session a tab opens when its URL names none. */
+    defaultSession: SessionMode;
 }
 
 export interface SettingsConfig {
@@ -346,7 +348,15 @@ export interface SessionsBroadcast {
  * - disconnected: the server lost the session's host; it may still be running.
  */
 export type SessionControl =
-    | { type: "session"; state: "attached"; session?: SessionInfo; runToken?: string; altScreen?: boolean }
+    | {
+          type: "session";
+          state: "attached";
+          session?: SessionInfo;
+          runToken?: string;
+          /** The session's own token, when this tab's /ws created the persistent session. */
+          sessionToken?: string;
+          altScreen?: boolean;
+      }
     | { type: "session"; state: "taken-over" }
     | { type: "session"; state: "exited"; code: number }
     | { type: "session"; state: "disconnected" };
@@ -368,6 +378,7 @@ export function isSessionControl(val: unknown): val is SessionControl {
             return (
                 (r["session"] === undefined || isSessionInfo(r["session"])) &&
                 (r["runToken"] === undefined || typeof r["runToken"] === "string") &&
+                (r["sessionToken"] === undefined || typeof r["sessionToken"] === "string") &&
                 (r["altScreen"] === undefined || typeof r["altScreen"] === "boolean")
             );
         case "taken-over":

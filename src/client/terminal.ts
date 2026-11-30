@@ -1073,6 +1073,9 @@ export async function main(config: TermConfig): Promise<void> {
     // True from "attached" until xterm has parsed the replay; keyboard input,
     // including xterm's answers to replayed queries, is dropped meanwhile.
     let replaying = false;
+    // The session's own token from "attached", when this tab's /ws created the
+    // persistent session; it replaces the run token in the URL.
+    let sessionToken: string | undefined;
     const inputSocket = gatedSocket(currentSocket, () => replaying);
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     // Filled in once the components chunk has loaded; render() waits for it.
@@ -1109,6 +1112,7 @@ export async function main(config: TermConfig): Promise<void> {
         switch (msg.state) {
             case "attached":
                 if (msg.runToken) setApiToken(msg.runToken);
+                sessionToken = msg.sessionToken;
                 if (config.debug) console.log(`[b3tty] attached to session ${msg.session?.id ?? "?"}`);
                 term.reset();
                 decoder = new TextDecoder("utf-8");
@@ -1207,7 +1211,7 @@ export async function main(config: TermConfig): Promise<void> {
         if (conn.persistent && conn.phase === "attached" && prev.phase !== "attached") {
             // Keep the session (by id, so a rename can't strand it) and its token in
             // the URL, so a reload or bookmark re-attaches, even after a restart.
-            const search = sessionSearch(window.location.search, conn.session);
+            const search = sessionSearch(window.location.search, conn.session, sessionToken);
             if (search !== window.location.search) {
                 history.replaceState(history.state, "", `${window.location.pathname}${search}${window.location.hash}`);
             }

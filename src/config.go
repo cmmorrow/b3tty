@@ -536,6 +536,11 @@ func SaveSettingsToConfig(configPath string, server SettingsServerConfig, termin
 	termSection["auto-resize"] = terminal.AutoResize
 	termSection["ligatures"] = terminal.Ligatures
 	termSection["translucent-shades"] = terminal.TranslucentShades
+	if terminal.DefaultSession != "" {
+		termSection["default-session"] = string(terminal.DefaultSession)
+	} else {
+		delete(termSection, "default-session")
+	}
 	termSection["rows"] = terminal.Rows
 	termSection["columns"] = terminal.Columns
 

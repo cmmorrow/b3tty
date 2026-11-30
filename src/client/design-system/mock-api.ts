@@ -109,6 +109,7 @@ export const SAMPLE_SETTINGS: SettingsConfig = {
         columns: 80,
         ligatures: false,
         translucentShades: false,
+        defaultSession: "quick",
     },
 };
 

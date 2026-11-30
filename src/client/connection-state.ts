@@ -4,8 +4,10 @@
  * helpers terminal.ts uses around it (the session URL, the reconnect schedule,
  * the replay's alternate screen, the resize nudge, the tab title).
  *
- * A quick tab (no ?session= in its URL) connects once: its WebSocket closing
- * ends it, as it always has. A persistent tab reconnects on its own after an
+ * A tab whose URL names no session opens whatever the server's default-session
+ * setting says. A quick one connects once: its WebSocket closing ends it, as it
+ * always has. A persistent one, like a tab opened with ?session=, is a persistent
+ * tab from its first attach. A persistent tab reconnects on its own after an
  * unexpected drop, except after a take-over, where reconnecting would take the
  * session back from the other tab: that waits for the user's Re-attach.
  */
@@ -82,10 +84,14 @@ export function connectionReducer(state: ConnectionState, action: ConnectionActi
         case "attached": {
             if (state.phase !== "connecting") return state;
             const s = action.session;
+            // A tab that named no session becomes persistent when the server opened
+            // a persistent one for it (default-session: persistent).
+            const persistent = state.persistent || s?.mode === "persistent";
             return {
                 ...state,
                 phase: "attached",
-                session: state.persistent && s ? s.id : state.session,
+                persistent,
+                session: persistent && s ? s.id : state.session,
                 nickname: s ? s.nickname : state.nickname,
                 attempt: 0,
                 hostLost: false,
@@ -135,12 +141,15 @@ export function parseSessionParams(search: string): { session: string; token: st
 
 /**
  * The page's query string with session set to the session's id, so a reload or
- * bookmark re-attaches to it even after a rename. Every other parameter, the
- * session's token among them, is kept. Returns "" (no query) for no parameters.
+ * bookmark re-attaches to it even after a rename. token, when given (the session's
+ * own token, for a tab whose /ws created the session), replaces the page's token:
+ * the run token it was opened with changes on every restart. Every other parameter
+ * is kept. Returns "" (no query) for no parameters.
  */
-export function sessionSearch(search: string, id: string): string {
+export function sessionSearch(search: string, id: string, token?: string): string {
     const params = new URLSearchParams(search);
     params.set("session", id);
+    if (token) params.set("token", token);
     const query = params.toString();
     return query ? `?${query}` : "";
 }

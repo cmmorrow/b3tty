@@ -3,7 +3,7 @@
  * can be tested under bun test. The component dispatches an action for each user event
  * and server response, and renders whatever state comes back.
  */
-import type { SettingsConfig, SettingsServerConfig } from "../types.ts";
+import type { SessionMode, SettingsConfig, SettingsServerConfig } from "../types.ts";
 
 export type SettingsTab = "server" | "terminal";
 
@@ -17,6 +17,8 @@ export interface SettingsForm {
     fontSize: string;
     ligatures: boolean;
     translucentShades: boolean;
+    /** The kind of session a new tab opens; applies to tabs opened afterwards. */
+    defaultSession: SessionMode;
     autoResize: boolean;
     rows: string;
     columns: string;
@@ -55,6 +57,7 @@ export function formFromSettings(settings: SettingsConfig): SettingsForm {
         fontSize: String(settings.terminal.fontSize),
         ligatures: settings.terminal.ligatures,
         translucentShades: settings.terminal.translucentShades,
+        defaultSession: settings.terminal.defaultSession,
         autoResize: settings.terminal.autoResize,
         rows: String(settings.terminal.rows),
         columns: String(settings.terminal.columns),
@@ -71,6 +74,7 @@ const BLANK_FORM: SettingsForm = formFromSettings({
         columns: 0,
         ligatures: false,
         translucentShades: false,
+        defaultSession: "quick",
     },
 });
 
@@ -113,7 +117,8 @@ export function serverSettingsChanged(state: SettingsEditorState): boolean {
 
 /**
  * Whether Auto-Resize changed, which needs a restart. Font, ligature, and shade changes apply
- * immediately, and so do rows and columns while auto-resize stays off.
+ * immediately, and so do rows and columns while auto-resize stays off. A new default
+ * session applies to the next tab opened.
  */
 export function autoResizeChanged(state: SettingsEditorState): boolean {
     return state.form.autoResize !== state.original.autoResize;
@@ -147,6 +152,7 @@ export function settingsFromForm(form: SettingsForm): SettingsConfig {
             columns: wholeNumber(form.columns),
             ligatures: form.ligatures,
             translucentShades: form.translucentShades,
+            defaultSession: form.defaultSession,
         },
     };
 }

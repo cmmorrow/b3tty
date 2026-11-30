@@ -240,6 +240,11 @@ func ValidateShowMenubar(v string) bool {
 	return false
 }
 
+// ValidateDefaultSession reports whether v is a valid default-session value.
+func ValidateDefaultSession(v string) bool {
+	return v == SESSION_MODE_QUICK || v == SESSION_MODE_PERSISTENT
+}
+
 // OpenBrowser attempts to open url in the system default browser using the
 // appropriate OS command. It returns an error if the command fails or the
 // platform is unsupported.
