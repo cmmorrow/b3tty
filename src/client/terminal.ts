@@ -19,10 +19,11 @@ import type {
     ThemeLists,
     SessionControl,
     SessionInfo,
+    CreateSessionRequest,
 } from "./types.ts";
 import { DEFAULT_BACKGROUND_IMAGE_TRANSPARENCY, isSessionControl, isSessionsBroadcast } from "./types.ts";
 import { isValidWsProtocol, isValidPort, isValidUri } from "./validators.ts";
-import { postThemeConfig, postAddTheme, getSettings, setApiToken } from "./api.ts";
+import { postThemeConfig, postAddTheme, getSettings, setApiToken, apiToken, postCreateSession } from "./api.ts";
 import {
     connectionReducer,
     connectionView,
@@ -211,7 +212,9 @@ export function buildTermOptions(
  * requires the page's auth token on /ws, so it is carried over from the page's
  * own query string (`search`) when present (it is absent in no-auth mode): the
  * run token, or for a persistent tab its session's own token. session, when given,
- * attaches to that persistent session instead of starting a quick one.
+ * attaches to that persistent session instead of starting a quick one. Without it,
+ * the page's mode (mode=quick, from New Quick Session) is carried over too, so the
+ * tab opens a quick session whatever the default-session setting says.
  */
 export function buildWsUrl(
     wsProtocol: string,
@@ -228,9 +231,12 @@ export function buildWsUrl(
     const url = new URL(`${wsProtocol}://${uri}:${port}/ws`);
     url.searchParams.set("cols", String(cols));
     url.searchParams.set("rows", String(rows));
-    const token = new URLSearchParams(search).get("token");
+    const params = new URLSearchParams(search);
+    const token = params.get("token");
     if (token) url.searchParams.set("token", token);
+    const mode = params.get("mode");
     if (session) url.searchParams.set("session", session);
+    else if (mode) url.searchParams.set("mode", mode);
     return url;
 }
 
@@ -723,12 +729,63 @@ export async function handleThemeChange(
 }
 
 /**
- * Opens the named profile in a new tab, preserving any existing query parameters.
+ * The query string for a new tab that opens a new session (never this tab's):
+ * the page's parameters without session, token and mode, plus the run token
+ * (null in no-auth mode) and `set`. A persistent tab's URL carries its session
+ * and that session's own token, which is good for that session only, so the new
+ * tab gets the run token, the only one that opens a new session. Returns "" for
+ * no parameters.
+ */
+export function newTabSearch(search: string, runToken: string | null, set: Record<string, string> = {}): string {
+    const params = new URLSearchParams(search);
+    params.delete("session");
+    params.delete("token");
+    params.delete("mode");
+    if (runToken) params.set("token", runToken);
+    for (const [key, value] of Object.entries(set)) params.set(key, value);
+    const query = params.toString();
+    return query ? `?${query}` : "";
+}
+
+/**
+ * The URL of a new tab on a quick session (New Quick Session): mode=quick makes /ws
+ * open a quick one even when default-session is persistent. Its token is the run
+ * token, as any quick tab's is.
+ */
+export function quickSessionUrl(search: string, runToken: string | null): string {
+    return `/${newTabSearch(search, runToken, { mode: "quick" })}`;
+}
+
+/**
+ * The URL of a new tab attached to the persistent session id, carrying the session's
+ * own token from POST /sessions ("" in no-auth mode) and never the run token, which
+ * the tab gets over its WebSocket instead.
+ */
+export function persistentSessionUrl(id: string, sessionToken: string): string {
+    const params = new URLSearchParams({ session: id });
+    if (sessionToken) params.set("token", sessionToken);
+    return `/?${params.toString()}`;
+}
+
+/**
+ * The POST /sessions body for New Persistent Session: this tab's size, so the new
+ * session's first prompt is drawn at the size its tab will have, and the page's
+ * profile when it names one (otherwise the server uses the default profile).
+ */
+export function newSessionRequest(search: string, cols: number, rows: number): CreateSessionRequest {
+    const req: CreateSessionRequest = { cols, rows };
+    const profile = new URLSearchParams(search).get("profile");
+    if (profile) req.profile = profile;
+    return req;
+}
+
+/**
+ * Opens the named profile in a new tab on a new session, preserving the page's other
+ * query parameters.
  */
 export function openProfileTab(name: string): void {
-    const params = new URLSearchParams(window.location.search);
-    params.set("profile", name);
-    window.open(`/?${params.toString()}`, "_blank");
+    const search = window.location.search;
+    window.open(`/${newTabSearch(search, apiToken(search), { profile: name })}`, "_blank");
 }
 
 /**
@@ -877,6 +934,9 @@ export function isCommandPaletteShortcut(
     return e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.code === "Semicolon";
 }
 
+/** Shown when the browser refuses to open a new session's tab. */
+export const POPUP_BLOCKED_MESSAGE = "The browser blocked the new tab. Allow pop-ups for b3tty, then try again.";
+
 /**
  * A command palette entry together with the action it runs.
  */
@@ -901,6 +961,15 @@ export interface PaletteActions {
     openAbout(): void;
     activateTheme(name: string): void;
     openProfile(name: string): void;
+    /** Creates a persistent session and opens it in a new tab. */
+    newPersistentSession(): void;
+    /** Opens a new tab on a quick session. */
+    newQuickSession(): void;
+    /**
+     * Opens the session manager (attach to a session, end one). Undefined while
+     * there is none, which leaves attach:session out of the palette.
+     */
+    openSessionManager?: (() => void) | undefined;
 }
 
 /**
@@ -909,7 +978,9 @@ export interface PaletteActions {
  * record in config) are always listed. Themes come from config.themeNames (the Themes
  * menu); profiles exclude "default", matching the Profiles menu. Labels are prefixed by
  * kind (select:/edit:/import:/export:/copy:/delete:/b3tty: for commands that open a dialog,
- * theme:/profile: for ones that act directly) so the two are easy to tell apart.
+ * theme:/profile: for ones that act directly) so the two are easy to tell apart. The
+ * Sessions commands are new:persistent-session and new:quick-session, which open a new
+ * tab, and attach:session, which opens the session manager.
  */
 export function buildPaletteCommands(
     config: Pick<TermConfig, "themeNames" | "profileNames">,
@@ -925,7 +996,22 @@ export function buildPaletteCommands(
         { id: "open:profile-editor", label: "edit:profile", group: "Profiles", run: actions.openProfileEditor },
         { id: "open:settings", label: "b3tty:settings", group: "b3tty", run: actions.openSettings },
         { id: "open:about", label: "b3tty:about", group: "b3tty", run: actions.openAbout },
+        {
+            id: "session:new-persistent",
+            label: "new:persistent-session",
+            group: "Sessions",
+            run: actions.newPersistentSession,
+        },
+        { id: "session:new-quick", label: "new:quick-session", group: "Sessions", run: actions.newQuickSession },
     ];
+    if (actions.openSessionManager) {
+        commands.push({
+            id: "open:session-manager",
+            label: "attach:session",
+            group: "Sessions",
+            run: actions.openSessionManager,
+        });
+    }
     for (const name of config.themeNames ?? []) {
         commands.push({
             id: `theme:${name}`,
@@ -1286,7 +1372,36 @@ export async function main(config: TermConfig): Promise<void> {
         openAbout: () => aboutDialog?.open(),
         activateTheme: (name) => void activateTheme(name, term, menuBar, activeTheme),
         openProfile: openProfileTab,
+        // Both open a new tab, so this tab's session is never replaced. The tab is
+        // opened here, in the click or key handler, before anything is awaited, or
+        // pop-up blockers would stop it.
+        newPersistentSession: () => {
+            const win = window.open("", "_blank");
+            if (!win) {
+                dialogEl.show(POPUP_BLOCKED_MESSAGE);
+                return;
+            }
+            win.opener = null;
+            postCreateSession(newSessionRequest(window.location.search, term.cols, term.rows)).then(
+                (created) => {
+                    win.location.href = persistentSessionUrl(created.id, created.token);
+                },
+                (err: unknown) => {
+                    win.close();
+                    const reason = err instanceof Error ? err.message : String(err);
+                    dialogEl.show(`Couldn't start a persistent session: ${reason}`);
+                }
+            );
+        },
+        newQuickSession: () => {
+            const search = window.location.search;
+            if (!window.open(quickSessionUrl(search, apiToken(search)), "_blank")) dialogEl.show(POPUP_BLOCKED_MESSAGE);
+        },
+        // There is no session manager dialog yet: Attach to Session… stays out of
+        // the Session menu and the palette until this opens one.
+        openSessionManager: undefined,
     };
+    if (menuBar) menuBar.sessionManager = actions.openSessionManager !== undefined;
 
     // Closing any menu dialog (Cancel, or OK after a successful save) returns focus to
     // the terminal, like the command palette. The connection-closed dialog is excluded.
@@ -1367,6 +1482,9 @@ export async function main(config: TermConfig): Promise<void> {
         menuBarEl.addEventListener("b3tty-open-profile-editor", actions.openProfileEditor, { signal });
         menuBarEl.addEventListener("b3tty-open-settings-editor", actions.openSettings, { signal });
         menuBarEl.addEventListener("b3tty-open-about-dialog", actions.openAbout, { signal });
+        menuBarEl.addEventListener("b3tty-new-persistent-session", actions.newPersistentSession, { signal });
+        menuBarEl.addEventListener("b3tty-new-quick-session", actions.newQuickSession, { signal });
+        menuBarEl.addEventListener("b3tty-open-session-manager", () => actions.openSessionManager?.(), { signal });
     }
 
     if (palette) {

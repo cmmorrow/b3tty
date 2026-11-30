@@ -262,6 +262,8 @@ The menu bar is a browser-side control strip that appears at the top of the term
 - The menu bar automatically hides after 5 seconds of inactivity, or immediately when you click outside it.
 - When the menu bar opens or closes, the terminal resizes to fill the available space.
 
+**Session menu** — **New Persistent Session** starts a persistent session at the current tab's size (and with its profile) and opens it in a new browser tab; **New Quick Session** opens a new tab on a quick session, even when `default-session` is `persistent`. Both leave the current tab and its session as they are. If the browser blocks the new tab, a dialog asks you to allow pop-ups for b3tty.
+
 **Themes menu** — The first item is always **Select Theme…**, which opens the Theme Selector overlay (see below). When `available-themes` lists any themes, a separator is shown followed by one item per theme, in list order; selecting a theme applies it immediately without reloading the page.
 
 **Profiles menu** — visible when more than one profile is configured. Selecting a profile opens that profile in a new browser tab.
@@ -278,6 +280,7 @@ Each command's label starts with its kind, so commands that open a dialog are ea
 - `copy:theme` and `delete:theme` open the Theme Editor on the active theme and go straight to its **Copy…** or **Delete…** (see [Theme Editor](#theme-editor))
 - `theme:<name>` (for example `theme:b3tty-light`), one per theme in the Themes menu, switches to that theme
 - `profile:<name>`, one per non-default profile, opens that profile in a new browser tab
+- `new:persistent-session` and `new:quick-session`, in the **Sessions** group, do what the Session menu's items do
 
 Themes and profiles added while the page is open appear in the palette right away. With an empty search, recently run commands are listed first; recents are remembered in the browser across page reloads.
 
@@ -454,6 +457,8 @@ b3tty uses a client/server model to enable the connection from a web browser to 
 When the shell exits, `[exited]` is written to the terminal, the cursor is hidden, and a dialog shows the shell's exit code (or that it was killed by a signal). When the WebSocket connection closes unexpectedly without an exit (e.g. a network drop), a dialog says the connection has been closed instead.
 
 A tab opened on a persistent session (its URL carries `?session=<id>&token=<session token>`), or one that opened a new persistent session because `default-session` is `persistent`, keeps that URL, so reloading it or opening the bookmark later re-attaches to the same shell and redraws its recent output, even after the server restarts. If its connection drops, it reconnects on its own, showing a small "Reconnecting…" badge. Opening the session in a second tab takes it over: the first tab says so and offers a **Re-attach** button rather than reconnecting by itself.
+
+A URL with `?mode=quick` (what **New Quick Session** opens) always gets a quick session, whatever `default-session` says. `quick` is the only value `mode` takes; any other is rejected.
 
 ### A word on security
 

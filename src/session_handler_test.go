@@ -905,6 +905,39 @@ func TestTerminalHandlerDefaultSession(t *testing.T) {
 		assert.Nil(t, again["sessionToken"])
 	})
 
+	t.Run("mode=quick opens a quick session even when the setting says persistent", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		s.ts.Client.DefaultSession = SESSION_MODE_PERSISTENT
+		conn, ch, _, err := dialWS(t, s.wsURL(url.Values{"token": {s.ts.Token}, "mode": {"quick"}}))
+		require.NoError(t, err)
+		attached := newTabReader(ch).control("session", "attached")
+		require.NotNil(t, attached)
+		info := attached["session"].(map[string]any)
+		assert.Equal(t, "quick", info["mode"])
+		assert.Nil(t, attached["sessionToken"])
+		assert.Nil(t, attached["runToken"])
+
+		id := info["id"].(string)
+		require.NoError(t, conn.Close())
+		require.Eventually(t, func() bool {
+			_, _, ok := s.ts.Sessions.Get(id)
+			return !ok
+		}, hostWait, 10*time.Millisecond, "closing the tab ends a quick session")
+	})
+
+	t.Run("any other mode is a 400 with a reason, before the upgrade", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		for _, mode := range []string{"persistent", "forever"} {
+			_, _, resp, err := dialWS(t, s.wsURL(url.Values{"token": {s.ts.Token}, "mode": {mode}}))
+			require.Error(t, err)
+			require.NotNil(t, resp)
+			assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			body, _ := io.ReadAll(resp.Body)
+			assert.Contains(t, string(body), `mode must be "quick"`)
+		}
+		assert.Empty(t, s.list(t), "no session was started")
+	})
+
 	t.Run("a change to the setting never converts an open session", func(t *testing.T) {
 		s := newSessionTestServer(t)
 		s.ts.Client.DefaultSession = SESSION_MODE_QUICK

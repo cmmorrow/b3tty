@@ -45,6 +45,10 @@ import {
     handleProfileEdited,
     isCommandPaletteShortcut,
     buildPaletteCommands,
+    newTabSearch,
+    quickSessionUrl,
+    persistentSessionUrl,
+    newSessionRequest,
     loadRecentCommandIds,
     recordRecentCommandId,
     RECENT_COMMANDS_KEY,
@@ -492,6 +496,17 @@ describe("buildWsUrl", () => {
     it("handles zero cols and rows", () => {
         const url = buildWsUrl("ws", "localhost", 8080, 0, 0);
         expect(url.toString()).toBe("ws://localhost:8080/ws?cols=0&rows=0");
+    });
+
+    it("carries the page's mode=quick, so the tab opens a quick session", () => {
+        const url = buildWsUrl("ws", "localhost", 8080, 80, 24, "?mode=quick&token=abc");
+        expect(url.searchParams.get("mode")).toBe("quick");
+    });
+
+    it("drops the page's mode when attaching to a session", () => {
+        const url = buildWsUrl("ws", "localhost", 8080, 80, 24, "?mode=quick&token=abc", "s1");
+        expect(url.searchParams.get("mode")).toBeNull();
+        expect(url.searchParams.get("session")).toBe("s1");
     });
 
     it("carries the page's token, which the server requires on /ws", () => {
@@ -3216,6 +3231,8 @@ describe("buildPaletteCommands", () => {
             openAbout: mock(() => {}),
             activateTheme: mock((_name: string) => {}),
             openProfile: mock((_name: string) => {}),
+            newPersistentSession: mock(() => {}),
+            newQuickSession: mock(() => {}),
         } satisfies PaletteActions;
     }
 
@@ -3231,6 +3248,8 @@ describe("buildPaletteCommands", () => {
             "open:profile-editor",
             "open:settings",
             "open:about",
+            "session:new-persistent",
+            "session:new-quick",
         ]);
     });
 
@@ -3246,7 +3265,31 @@ describe("buildPaletteCommands", () => {
             "edit:profile",
             "b3tty:settings",
             "b3tty:about",
+            "new:persistent-session",
+            "new:quick-session",
         ]);
+    });
+
+    it("lists the Sessions commands in their own group, and runs their actions", () => {
+        const actions = makeActions();
+        const sessions = buildPaletteCommands({}, actions).filter((c) => c.group === "Sessions");
+        expect(sessions.map((c) => c.id)).toEqual(["session:new-persistent", "session:new-quick"]);
+        sessions[0]!.run();
+        sessions[1]!.run();
+        expect(actions.newPersistentSession).toHaveBeenCalledTimes(1);
+        expect(actions.newQuickSession).toHaveBeenCalledTimes(1);
+    });
+
+    it("lists attach:session only when there is a session manager to open", () => {
+        const openSessionManager = mock(() => {});
+        const commands = buildPaletteCommands({}, { ...makeActions(), openSessionManager });
+        const attach = commands.find((c) => c.id === "open:session-manager");
+        expect(attach?.label).toBe("attach:session");
+        expect(attach?.group).toBe("Sessions");
+        attach!.run();
+        expect(openSessionManager).toHaveBeenCalledTimes(1);
+        const without = buildPaletteCommands({}, { ...makeActions(), openSessionManager: undefined });
+        expect(without.some((c) => c.id === "open:session-manager")).toBe(false);
     });
 
     it("runs the matching action for each menu command", () => {
@@ -3292,6 +3335,62 @@ describe("buildPaletteCommands", () => {
         expect(profiles.map((c) => [c.id, c.label, c.group])).toEqual([["profile:work", "profile:work", "Profiles"]]);
         profiles[0]!.run();
         expect(actions.openProfile).toHaveBeenCalledWith("work");
+    });
+});
+
+// ---------------------------------------------------------------------------
+// New-session tabs
+// ---------------------------------------------------------------------------
+
+describe("newTabSearch", () => {
+    it("swaps a persistent tab's session and session token for the run token", () => {
+        expect(newTabSearch("?session=s1&token=sess-tok&profile=work", "run-tok")).toBe("?profile=work&token=run-tok");
+    });
+
+    it("drops the page's mode, and applies set", () => {
+        expect(newTabSearch("?mode=quick&token=run-tok", "run-tok", { profile: "work" })).toBe(
+            "?token=run-tok&profile=work"
+        );
+    });
+
+    it("carries no token in no-auth mode", () => {
+        expect(newTabSearch("?session=s1", null)).toBe("");
+    });
+});
+
+describe("quickSessionUrl", () => {
+    it("opens / with mode=quick and the run token, never the page's session", () => {
+        expect(quickSessionUrl("?session=s1&token=sess-tok", "run-tok")).toBe("/?token=run-tok&mode=quick");
+    });
+
+    it("keeps the page's profile", () => {
+        expect(quickSessionUrl("?token=run-tok&profile=work", "run-tok")).toBe(
+            "/?profile=work&token=run-tok&mode=quick"
+        );
+    });
+
+    it("works in no-auth mode", () => {
+        expect(quickSessionUrl("", null)).toBe("/?mode=quick");
+    });
+});
+
+describe("persistentSessionUrl", () => {
+    it("names the session and carries its own token", () => {
+        expect(persistentSessionUrl("abc123", "sess-tok")).toBe("/?session=abc123&token=sess-tok");
+    });
+
+    it("carries no token in no-auth mode", () => {
+        expect(persistentSessionUrl("abc123", "")).toBe("/?session=abc123");
+    });
+});
+
+describe("newSessionRequest", () => {
+    it("sends the tab's size", () => {
+        expect(newSessionRequest("?token=t", 120, 40)).toEqual({ cols: 120, rows: 40 });
+    });
+
+    it("sends the page's profile when it names one", () => {
+        expect(newSessionRequest("?token=t&profile=work", 80, 24)).toEqual({ cols: 80, rows: 24, profile: "work" });
     });
 });
 

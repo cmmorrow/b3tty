@@ -185,7 +185,9 @@ func writeControl(client *wsClient, msg any) {
 // shell under a pty sized to the "cols"/"rows" query parameters (falling
 // back to DEFAULT_COLS/DEFAULT_ROWS via parseSizeParams): a quick one, which
 // closing the WebSocket kills, or with default-session: persistent a
-// persistent one, which closing the WebSocket only detaches.
+// persistent one, which closing the WebSocket only detaches. ?mode=quick
+// forces a quick session whatever the setting says (the Session menu's New
+// Quick Session); it is the only mode the parameter takes.
 //
 // With ?session=<id or nickname>, it attaches to that persistent session,
 // taking it over from any tab already attached, and resizes it to
@@ -209,6 +211,17 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 	}
 	query := r.URL.Query()
 	orgCols, orgRows := parseSizeParams(query)
+
+	// mode is checked before the upgrade too, like an attach below.
+	forceQuick := false
+	switch m := query.Get("mode"); m {
+	case "":
+	case SESSION_MODE_QUICK:
+		forceQuick = true
+	default:
+		http.Error(w, fmt.Sprintf("mode must be %q, not %q", SESSION_MODE_QUICK, m), http.StatusBadRequest)
+		return
+	}
 
 	// An attach is checked before the upgrade too, so a bad one is an HTTP
 	// error with a reason rather than a WebSocket that closes at once.
@@ -263,7 +276,7 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 		profileName := ts.ProfileName
 		profile := ts.Profiles[profileName]
 		mode := SessionQuick
-		if ts.Client != nil && ts.Client.DefaultSession == SESSION_MODE_PERSISTENT {
+		if !forceQuick && ts.Client != nil && ts.Client.DefaultSession == SESSION_MODE_PERSISTENT {
 			mode = SessionPersistent
 		}
 		ts.StateMu.RUnlock()

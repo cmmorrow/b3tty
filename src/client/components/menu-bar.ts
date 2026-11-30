@@ -13,6 +13,12 @@ export interface MenuBarColors {
  * Interface for the b3tty-menu-bar web component.
  */
 export interface B3ttyMenuBar {
+    /**
+     * Whether the Session menu shows "Attach to Session…", which dispatches
+     * b3tty-open-session-manager. Off until there is a session manager to open;
+     * it can be set before or after setup().
+     */
+    sessionManager?: boolean;
     setup(themeNames: string[], profileNames: string[], colors: MenuBarColors, mode?: "hover" | "visible"): void;
     updateColors(colors: MenuBarColors): void;
 }
@@ -31,6 +37,7 @@ if (typeof HTMLElement !== "undefined") {
         #hideTimer: ReturnType<typeof setTimeout> | null = null;
         #activeSection: string | null = null;
         #mode: "hover" | "visible" = "hover";
+        #sessionManager = false;
         #shadow: ShadowRoot;
         #menubar: HTMLDivElement;
         #trigger: HTMLDivElement;
@@ -182,14 +189,25 @@ if (typeof HTMLElement !== "undefined") {
             this.#menubar.innerHTML = "";
             this.#activeSection = null;
 
-            // Always add all three sections so all actions are always accessible.
+            // Always add every section so all actions are always accessible.
             this.#menubar.appendChild(this.#buildSection("b3tty", "b3tty", []));
+            this.#menubar.appendChild(this.#buildSection("session", "Session", []));
             this.#menubar.appendChild(this.#buildSection("themes", "Themes", themeNames));
             this.#menubar.appendChild(this.#buildSection("profiles", "Profiles", profileNames));
 
             if (this.#mode === "visible") {
                 this.#open();
             }
+        }
+
+        get sessionManager(): boolean {
+            return this.#sessionManager;
+        }
+
+        set sessionManager(enabled: boolean) {
+            this.#sessionManager = enabled;
+            const item = this.#menubar.querySelector<HTMLElement>('[data-item="attach-session"]');
+            if (item) item.hidden = !enabled;
         }
 
         updateColors(colors: MenuBarColors): void {
@@ -231,6 +249,28 @@ if (typeof HTMLElement !== "undefined") {
                     this.#close();
                 });
                 dropdown.appendChild(settingsItem);
+            }
+
+            if (type === "session") {
+                // Each opens a new tab (or a dialog): the current tab's session is never replaced.
+                const entries: [label: string, event: string, key: string][] = [
+                    ["New Persistent Session", "b3tty-new-persistent-session", "new-persistent"],
+                    ["New Quick Session", "b3tty-new-quick-session", "new-quick"],
+                    ["Attach to Session\u2026", "b3tty-open-session-manager", "attach-session"],
+                ];
+                for (const [label, eventName, key] of entries) {
+                    const item = document.createElement("div");
+                    item.className = "menu-item";
+                    item.dataset["item"] = key;
+                    item.textContent = label;
+                    if (key === "attach-session") item.hidden = !this.#sessionManager;
+                    item.addEventListener("click", (e) => {
+                        e.stopPropagation();
+                        this.dispatchEvent(new CustomEvent(eventName, { bubbles: true, composed: true }));
+                        this.#close();
+                    });
+                    dropdown.appendChild(item);
+                }
             }
 
             if (type === "themes") {
