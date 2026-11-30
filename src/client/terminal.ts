@@ -35,6 +35,7 @@ import {
 import {
     connectionReducer,
     connectionView,
+    connectionDialogStep,
     initialConnectionState,
     nudgedSize,
     parseSessionParams,
@@ -1221,17 +1222,21 @@ export async function main(config: TermConfig): Promise<void> {
     // Filled in once the components chunk has loaded; render() waits for it.
     let ui: { dialog: B3ttyDialog; badge: (HTMLElement & B3ttySessionBadge) | null } | null = null;
     let dialogPhase: ConnectionState["phase"] | null = null;
+    // Whether the dialog on screen is the connection's, so render() may hide it.
+    let connectionDialogOpen = false;
 
     const render = () => {
         if (!ui) return;
         const view = connectionView(conn);
         ui.badge?.setText(view.badge);
-        // The dialog is shown once per phase, so a later render (a rename) can't
-        // bring back one the user dismissed.
-        if (conn.phase !== dialogPhase) {
-            dialogPhase = conn.phase;
-            if (view.dialog) ui.dialog.show(view.dialog.message, { action: view.dialog.action });
-            else ui.dialog.hide();
+        const step = connectionDialogStep(view, conn.phase !== dialogPhase, connectionDialogOpen);
+        dialogPhase = conn.phase;
+        if (step?.kind === "show") {
+            ui.dialog.show(step.message, { action: step.action });
+            connectionDialogOpen = true;
+        } else if (step?.kind === "hide") {
+            ui.dialog.hide();
+            connectionDialogOpen = false;
         }
     };
 
@@ -1412,7 +1417,12 @@ export async function main(config: TermConfig): Promise<void> {
     // Both session commands open their tab through openSessionTab, which must run
     // synchronously in the click or key handler for window.open to be allowed.
     const openBlankTab = () => window.open("", "_blank");
-    const showSessionError = (message: string) => dialogEl.show(message);
+    // The message replaces any connection dialog, so a reconnect attempt's render
+    // leaves it up until the user dismisses it.
+    const showSessionError = (message: string) => {
+        dialogEl.show(message);
+        connectionDialogOpen = false;
+    };
     const actions: PaletteActions = {
         openThemePicker: () => picker?.open(config.themes ?? []),
         openThemeEditor: () => editor?.open(config.themes ?? []),

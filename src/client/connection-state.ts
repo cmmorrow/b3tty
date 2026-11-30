@@ -196,6 +196,27 @@ export interface ConnectionView {
     dialog: { message: string; action?: string } | null;
 }
 
+/**
+ * What render() does to the shared <b3tty-dialog> when the phase may have changed:
+ * show the view's dialog, hide the one it showed itself, or nothing. Only a phase
+ * change acts, so a later render (a rename) can't bring back a dialog the user
+ * dismissed. A phase with no dialog hides one only when the connection showed it
+ * (connectionDialogOpen): the dialog is shared, and a reconnecting tab changes phase
+ * on every attempt, which must not close a message someone else showed (a session
+ * command's error) before it can be read.
+ */
+export type ConnectionDialogStep = { kind: "show"; message: string; action?: string } | { kind: "hide" } | null;
+
+export function connectionDialogStep(
+    view: ConnectionView,
+    phaseChanged: boolean,
+    connectionDialogOpen: boolean
+): ConnectionDialogStep {
+    if (!phaseChanged) return null;
+    if (view.dialog) return { kind: "show", ...view.dialog };
+    return connectionDialogOpen ? { kind: "hide" } : null;
+}
+
 /** The ended dialog's message for an exit code (-1 for a signal). */
 export function exitMessage(code: number | null): string {
     if (code === null) return "Session ended";

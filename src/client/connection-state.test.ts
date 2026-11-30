@@ -3,6 +3,7 @@ import {
     MAX_RECONNECT_ATTEMPTS,
     connectionReducer,
     connectionView,
+    connectionDialogStep,
     exitMessage,
     initialConnectionState,
     nudgedSize,
@@ -302,5 +303,33 @@ describe("replayStartsInAltScreen", () => {
 
     it("ignores other private modes", () => {
         expect(replayStartsInAltScreen("\x1b[?25l\x1b[?2004h", true)).toBe(true);
+    });
+});
+
+describe("connectionDialogStep", () => {
+    const none = { badge: null, dialog: null };
+    const takenOver = { badge: null, dialog: { message: "taken over", action: "Re-attach" } };
+
+    it("does nothing while the phase stays the same", () => {
+        expect(connectionDialogStep(takenOver, false, false)).toBeNull();
+        expect(connectionDialogStep(none, false, true)).toBeNull();
+    });
+
+    it("shows the view's dialog on a phase change", () => {
+        expect(connectionDialogStep(takenOver, true, false)).toEqual({
+            kind: "show",
+            message: "taken over",
+            action: "Re-attach",
+        });
+    });
+
+    it("hides a dialog the connection showed when the new phase has none", () => {
+        expect(connectionDialogStep(none, true, true)).toEqual({ kind: "hide" });
+    });
+
+    it("leaves another dialog (a session command's error) up across reconnect attempts", () => {
+        // reconnecting -> connecting -> reconnecting, none with a dialog of its own.
+        expect(connectionDialogStep(none, true, false)).toBeNull();
+        expect(connectionDialogStep(none, true, false)).toBeNull();
     });
 });
