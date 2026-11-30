@@ -49,6 +49,9 @@ import {
     quickSessionUrl,
     persistentSessionUrl,
     newSessionRequest,
+    openSessionTab,
+    sessionErrorReason,
+    POPUP_BLOCKED_MESSAGE,
     loadRecentCommandIds,
     recordRecentCommandId,
     RECENT_COMMANDS_KEY,
@@ -3391,6 +3394,83 @@ describe("newSessionRequest", () => {
 
     it("sends the page's profile when it names one", () => {
         expect(newSessionRequest("?token=t&profile=work", 80, 24)).toEqual({ cols: 80, rows: 24, profile: "work" });
+    });
+});
+
+describe("sessionErrorReason", () => {
+    it("says the server isn't reachable when fetch got no answer", () => {
+        expect(sessionErrorReason(new TypeError("Failed to fetch"))).toBe("the b3tty server isn't reachable");
+    });
+
+    it("passes the server's reason through", () => {
+        expect(sessionErrorReason(new Error("nickname must be at most 64 characters"))).toBe(
+            "nickname must be at most 64 characters"
+        );
+    });
+});
+
+describe("openSessionTab", () => {
+    function fakeTab() {
+        return { opener: {} as unknown, location: { href: "" }, close: mock(() => {}) };
+    }
+
+    it("opens the tab before running prepare, then points it at the URL", async () => {
+        const tab = fakeTab();
+        const order: string[] = [];
+        const onError = mock((_m: string) => {});
+        const done = openSessionTab(
+            () => {
+                order.push("open");
+                return tab;
+            },
+            async () => {
+                order.push("prepare");
+                return "/?mode=quick&token=t";
+            },
+            "open a quick session",
+            onError
+        );
+        expect(order).toEqual(["open", "prepare"]);
+        await done;
+        expect(tab.location.href).toBe("/?mode=quick&token=t");
+        expect(tab.opener).toBeNull();
+        expect(tab.close).not.toHaveBeenCalled();
+        expect(onError).not.toHaveBeenCalled();
+    });
+
+    it("closes the tab and reports when the server is down", async () => {
+        const tab = fakeTab();
+        const onError = mock((_m: string) => {});
+        await openSessionTab(
+            () => tab,
+            () => Promise.reject(new TypeError("Failed to fetch")),
+            "open a quick session",
+            onError
+        );
+        expect(tab.close).toHaveBeenCalledTimes(1);
+        expect(tab.location.href).toBe("");
+        expect(onError).toHaveBeenCalledWith("Couldn't open a quick session: the b3tty server isn't reachable");
+    });
+
+    it("closes the tab and shows the server's reason when it refuses", async () => {
+        const tab = fakeTab();
+        const onError = mock((_m: string) => {});
+        await openSessionTab(
+            () => tab,
+            () => Promise.reject(new Error('no profile is named "x"')),
+            "start a persistent session",
+            onError
+        );
+        expect(tab.close).toHaveBeenCalledTimes(1);
+        expect(onError).toHaveBeenCalledWith('Couldn\'t start a persistent session: no profile is named "x"');
+    });
+
+    it("reports a blocked tab without running prepare", async () => {
+        const prepare = mock(async () => "/");
+        const onError = mock((_m: string) => {});
+        await openSessionTab(() => null, prepare, "open a quick session", onError);
+        expect(prepare).not.toHaveBeenCalled();
+        expect(onError).toHaveBeenCalledWith(POPUP_BLOCKED_MESSAGE);
     });
 });
 

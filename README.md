@@ -262,7 +262,7 @@ The menu bar is a browser-side control strip that appears at the top of the term
 - The menu bar automatically hides after 5 seconds of inactivity, or immediately when you click outside it.
 - When the menu bar opens or closes, the terminal resizes to fill the available space.
 
-**Session menu** — **New Persistent Session** starts a persistent session at the current tab's size (and with its profile) and opens it in a new browser tab; **New Quick Session** opens a new tab on a quick session, even when `default-session` is `persistent`. Both leave the current tab and its session as they are. If the browser blocks the new tab, a dialog asks you to allow pop-ups for b3tty.
+**Session menu** — **New Persistent Session** starts a persistent session at the current tab's size (and with its profile) and opens it in a new browser tab; **New Quick Session** opens a new tab on a quick session, even when `default-session` is `persistent`. Both leave the current tab and its session as they are. If the browser blocks the new tab, a dialog asks you to allow pop-ups for b3tty; if the server can't be reached or refuses, the new tab closes and a dialog says why.
 
 **Themes menu** — The first item is always **Select Theme…**, which opens the Theme Selector overlay (see below). When `available-themes` lists any themes, a separator is shown followed by one item per theme, in list order; selecting a theme applies it immediately without reloading the page.
 

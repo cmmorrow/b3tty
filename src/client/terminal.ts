@@ -23,7 +23,15 @@ import type {
 } from "./types.ts";
 import { DEFAULT_BACKGROUND_IMAGE_TRANSPARENCY, isSessionControl, isSessionsBroadcast } from "./types.ts";
 import { isValidWsProtocol, isValidPort, isValidUri } from "./validators.ts";
-import { postThemeConfig, postAddTheme, getSettings, setApiToken, apiToken, postCreateSession } from "./api.ts";
+import {
+    postThemeConfig,
+    postAddTheme,
+    getSettings,
+    getSessions,
+    setApiToken,
+    apiToken,
+    postCreateSession,
+} from "./api.ts";
 import {
     connectionReducer,
     connectionView,
@@ -938,6 +946,52 @@ export function isCommandPaletteShortcut(
 export const POPUP_BLOCKED_MESSAGE = "The browser blocked the new tab. Allow pop-ups for b3tty, then try again.";
 
 /**
+ * The reason a new session's tab couldn't be opened. fetch rejects with a TypeError
+ * when the request never got an answer (the server is down or unreachable), whose
+ * browser-specific message ("Failed to fetch", "Load failed") says nothing useful;
+ * any other error carries the server's reason.
+ */
+export function sessionErrorReason(err: unknown): string {
+    if (err instanceof TypeError) return "the b3tty server isn't reachable";
+    return err instanceof Error ? err.message : String(err);
+}
+
+/** The part of a browser window openSessionTab uses. */
+export interface SessionTab {
+    opener: unknown;
+    location: { href: string };
+    close(): void;
+}
+
+/**
+ * Opens a new session's tab: a blank tab at once, since pop-up blockers allow
+ * window.open only synchronously in a click or key handler, then, once prepare
+ * resolves with the session's URL, points the tab at it. If prepare fails (the
+ * server is down, or refused), the blank tab is closed and onError gets the
+ * message to show, prefixed by what; a blocked tab gets POPUP_BLOCKED_MESSAGE
+ * and prepare isn't run. Resolves once the tab is pointed or closed.
+ */
+export async function openSessionTab(
+    open: () => SessionTab | null,
+    prepare: () => Promise<string>,
+    what: string,
+    onError: (message: string) => void
+): Promise<void> {
+    const tab = open();
+    if (!tab) {
+        onError(POPUP_BLOCKED_MESSAGE);
+        return;
+    }
+    tab.opener = null;
+    try {
+        tab.location.href = await prepare();
+    } catch (err) {
+        tab.close();
+        onError(`Couldn't ${what}: ${sessionErrorReason(err)}`);
+    }
+}
+
+/**
  * A command palette entry together with the action it runs.
  */
 export interface RunnableCommand extends PaletteCommand {
@@ -1355,6 +1409,10 @@ export async function main(config: TermConfig): Promise<void> {
 
     // The source of the active theme, which decides what can be done with it.
     const activeSource = () => config.themes?.find((t) => t.name === activeTheme.current)?.source;
+    // Both session commands open their tab through openSessionTab, which must run
+    // synchronously in the click or key handler for window.open to be allowed.
+    const openBlankTab = () => window.open("", "_blank");
+    const showSessionError = (message: string) => dialogEl.show(message);
     const actions: PaletteActions = {
         openThemePicker: () => picker?.open(config.themes ?? []),
         openThemeEditor: () => editor?.open(config.themes ?? []),
@@ -1375,28 +1433,32 @@ export async function main(config: TermConfig): Promise<void> {
         // Both open a new tab, so this tab's session is never replaced. The tab is
         // opened here, in the click or key handler, before anything is awaited, or
         // pop-up blockers would stop it.
-        newPersistentSession: () => {
-            const win = window.open("", "_blank");
-            if (!win) {
-                dialogEl.show(POPUP_BLOCKED_MESSAGE);
-                return;
-            }
-            win.opener = null;
-            postCreateSession(newSessionRequest(window.location.search, term.cols, term.rows)).then(
-                (created) => {
-                    win.location.href = persistentSessionUrl(created.id, created.token);
+        newPersistentSession: () =>
+            void openSessionTab(
+                openBlankTab,
+                async () => {
+                    const created = await postCreateSession(
+                        newSessionRequest(window.location.search, term.cols, term.rows)
+                    );
+                    return persistentSessionUrl(created.id, created.token);
                 },
-                (err: unknown) => {
-                    win.close();
-                    const reason = err instanceof Error ? err.message : String(err);
-                    dialogEl.show(`Couldn't start a persistent session: ${reason}`);
-                }
-            );
-        },
-        newQuickSession: () => {
-            const search = window.location.search;
-            if (!window.open(quickSessionUrl(search, apiToken(search)), "_blank")) dialogEl.show(POPUP_BLOCKED_MESSAGE);
-        },
+                "start a persistent session",
+                showSessionError
+            ),
+        // A quick session is created by the new tab's own /ws, so this only checks
+        // the server answers (an authenticated GET /sessions) before pointing the tab
+        // at it; otherwise the tab would open on an error page.
+        newQuickSession: () =>
+            void openSessionTab(
+                openBlankTab,
+                async () => {
+                    await getSessions();
+                    const search = window.location.search;
+                    return quickSessionUrl(search, apiToken(search));
+                },
+                "open a quick session",
+                showSessionError
+            ),
         // There is no session manager dialog yet: Attach to Session… stays out of
         // the Session menu and the palette until this opens one.
         openSessionManager: undefined,
