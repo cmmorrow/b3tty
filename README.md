@@ -262,13 +262,20 @@ The menu bar is a browser-side control strip that appears at the top of the term
 - The menu bar automatically hides after 5 seconds of inactivity, or immediately when you click outside it.
 - When the menu bar opens or closes, the terminal resizes to fill the available space.
 
-**Session menu** — **New Persistent Session** starts a persistent session at the current tab's size (and with its profile) and opens it in a new browser tab; **New Quick Session** opens a new tab on a quick session, even when `default-session` is `persistent`. Both leave the current tab and its session as they are. If the browser blocks the new tab, a dialog asks you to allow pop-ups for b3tty; if the server can't be reached or refuses, the new tab closes and a dialog says why.
+**Session menu** — **New Persistent Session** starts a persistent session at the current tab's size (and with its profile) and opens it in a new browser tab; **New Quick Session** opens a new tab on a quick session, even when `default-session` is `persistent`. Both leave the current tab and its session as they are. If the browser blocks the new tab, a dialog asks you to allow pop-ups for b3tty; if the server can't be reached or refuses, the new tab closes and a dialog says why. **Attach to Session…** opens the session manager (see [Session manager](#session-manager)).
 
 **Themes menu** — The first item is always **Select Theme…**, which opens the Theme Selector overlay (see below). When `available-themes` lists any themes, a separator is shown followed by one item per theme, in list order; selecting a theme applies it immediately without reloading the page.
 
 **Profiles menu** — visible when more than one profile is configured. Selecting a profile opens that profile in a new browser tab.
 
 **Colors** — the menu bar uses the terminal's foreground color as its background and the terminal's background color as its text color, so it contrasts naturally with the active theme. When the theme is changed via the Themes menu, the menu bar colors update automatically to match.
+
+### Session manager
+
+**Attach to Session…** in the Session menu (or `attach:session` in the command palette) lists every running session: its nickname (or its id when it has none), id, mode, size, when it started, and its state (attached, detached, not responding, or older version). The session this tab is on is outlined and marked "this tab". The list updates live while the manager is open.
+
+- **Attach** opens the session in a new browser tab and never replaces the current one. A session attached in another tab asks first, since attaching takes it over: that tab is told so and offers **Re-attach**. The new tab's URL ends up as `?session=<id>&token=<session token>`, so it can be reloaded or bookmarked like any persistent tab. Quick sessions belong to the tab that opened them, and sessions that aren't responding or were started by an older b3tty can't be attached, so they have no Attach.
+- **End** asks first, then kills the session and every program in it. Any session can be ended, including ones that only show End.
 
 ## Command palette
 
@@ -280,7 +287,7 @@ Each command's label starts with its kind, so commands that open a dialog are ea
 - `copy:theme` and `delete:theme` open the Theme Editor on the active theme and go straight to its **Copy…** or **Delete…** (see [Theme Editor](#theme-editor))
 - `theme:<name>` (for example `theme:b3tty-light`), one per theme in the Themes menu, switches to that theme
 - `profile:<name>`, one per non-default profile, opens that profile in a new browser tab
-- `new:persistent-session` and `new:quick-session`, in the **Sessions** group, do what the Session menu's items do
+- `new:persistent-session`, `new:quick-session` and `attach:session`, in the **Sessions** group, do what the Session menu's items do
 
 Themes and profiles added while the page is open appear in the palette right away. With an empty search, recently run commands are listed first; recents are remembered in the browser across page reloads.
 
@@ -456,7 +463,7 @@ b3tty uses a client/server model to enable the connection from a web browser to 
 
 When the shell exits, `[exited]` is written to the terminal, the cursor is hidden, and a dialog shows the shell's exit code (or that it was killed by a signal). When the WebSocket connection closes unexpectedly without an exit (e.g. a network drop), a dialog says the connection has been closed instead.
 
-A tab opened on a persistent session (its URL carries `?session=<id>&token=<session token>`), or one that opened a new persistent session because `default-session` is `persistent`, keeps that URL, so reloading it or opening the bookmark later re-attaches to the same shell and redraws its recent output, even after the server restarts. If its connection drops, it reconnects on its own, showing a small "Reconnecting…" badge. Opening the session in a second tab takes it over: the first tab says so and offers a **Re-attach** button rather than reconnecting by itself.
+A tab opened on a persistent session (its URL carries `?session=<id>&token=<session token>`), or one that opened a new persistent session because `default-session` is `persistent`, keeps that URL, so reloading it or opening the bookmark later re-attaches to the same shell and redraws its recent output, even after the server restarts. If its connection drops, it reconnects on its own, showing a small "Reconnecting…" badge. Opening the session in a second tab takes it over: the first tab says so and offers a **Re-attach** button rather than reconnecting by itself. A tab opened on a persistent session with the server's run token instead (as the session manager's **Attach** does) is given the session's own token when it attaches, and puts it in its URL in place of the run token.
 
 A URL with `?mode=quick` (what **New Quick Session** opens) always gets a quick session, whatever `default-session` says. `quick` is the only value `mode` takes; any other is rejected.
 

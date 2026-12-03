@@ -48,9 +48,11 @@ import {
 } from "./connection-state.ts";
 import { ShadeSwapper } from "./shade-swap.ts";
 import type {
+    AttachSessionDetail,
     B3ttyDialog,
     B3ttyMenuBar,
     B3ttySessionBadge,
+    B3ttySessionManager,
     B3ttyThemePicker,
     MenuBarColors,
     ThemeExportRequest,
@@ -777,6 +779,40 @@ export function persistentSessionUrl(id: string, sessionToken: string): string {
 }
 
 /**
+ * The URL of a new tab attached to the persistent session id from the session
+ * manager, which has no copy of the session's own token (GET /sessions never
+ * returns one), so the tab is opened with the run token (null in no-auth mode).
+ * The server's "attached" message then hands that tab the session's own token,
+ * which replaces the run token in its URL, so reloads and bookmarks keep working
+ * after a restart. Only the session's id and the token go in: no profile, which
+ * the page would otherwise apply, and no mode.
+ */
+export function attachSessionUrl(id: string, runToken: string | null): string {
+    const params = new URLSearchParams({ session: id });
+    if (runToken) params.set("token", runToken);
+    return `/?${params.toString()}`;
+}
+
+/**
+ * The prepare step of Attach in the session manager: checks the session is still
+ * there to attach to (which also shows the server answers and the token works),
+ * then returns its tab's URL. Throws with the reason otherwise.
+ */
+export async function prepareAttach(
+    id: string,
+    list: () => Promise<SessionInfo[]>,
+    runToken: string | null
+): Promise<string> {
+    const s = (await list()).find((x) => x.id === id);
+    if (!s) throw new Error("the session has ended");
+    if (s.mode !== "persistent") throw new Error("a quick session belongs to its own tab");
+    if (s.state === "not-responding" || s.state === "needs-old-version") {
+        throw new Error("the session can only be ended");
+    }
+    return attachSessionUrl(id, runToken);
+}
+
+/**
  * The POST /sessions body for New Persistent Session: this tab's size, so the new
  * session's first prompt is drawn at the size its tab will have, and the page's
  * profile when it names one (otherwise the server uses the default profile).
@@ -1214,9 +1250,14 @@ export async function main(config: TermConfig): Promise<void> {
     // True from "attached" until xterm has parsed the replay; keyboard input,
     // including xterm's answers to replayed queries, is dropped meanwhile.
     let replaying = false;
-    // The session's own token from "attached", when this tab's /ws created the
-    // persistent session; it replaces the run token in the URL.
+    // The session's own token from "attached", when this tab's /ws authenticated
+    // with the run token; it replaces the run token in the URL.
     let sessionToken: string | undefined;
+    // The session this tab is attached to (quick or persistent), for the session
+    // manager, which marks it and won't attach to it.
+    let currentSession: string | null = null;
+    // Set once the components chunk has loaded.
+    let sessionManager: (HTMLElement & B3ttySessionManager) | null = null;
     const inputSocket = gatedSocket(currentSocket, () => replaying);
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     // Filled in once the components chunk has loaded; render() waits for it.
@@ -1258,6 +1299,10 @@ export async function main(config: TermConfig): Promise<void> {
             case "attached":
                 if (msg.runToken) setApiToken(msg.runToken);
                 sessionToken = msg.sessionToken;
+                if (msg.session) {
+                    currentSession = msg.session.id;
+                    sessionManager?.setCurrent(currentSession);
+                }
                 if (config.debug) console.log(`[b3tty] attached to session ${msg.session?.id ?? "?"}`);
                 term.reset();
                 decoder = new TextDecoder("utf-8");
@@ -1323,7 +1368,10 @@ export async function main(config: TermConfig): Promise<void> {
                 },
                 (lists) => applyThemeLists(lists, menuBar, config, activeTheme),
                 (msg) => onSession(msg, ws),
-                (sessions) => dispatch({ type: "sessions", sessions })
+                (sessions) => {
+                    dispatch({ type: "sessions", sessions });
+                    sessionManager?.update(sessions);
+                }
             );
         };
         ws.onclose = (event) => {
@@ -1411,6 +1459,8 @@ export async function main(config: TermConfig): Promise<void> {
     const importDialog = getOverlay("theme-import-dialog", components.isB3ttyThemeImportDialog);
     const exportDialog = getOverlay("theme-export-dialog", components.isB3ttyThemeExportDialog);
     const palette = getOverlay("command-palette", components.isB3ttyCommandPalette);
+    sessionManager = getOverlay("session-manager", components.isB3ttySessionManager);
+    const manager = sessionManager;
 
     // The source of the active theme, which decides what can be done with it.
     const activeSource = () => config.themes?.find((t) => t.name === activeTheme.current)?.source;
@@ -1469,9 +1519,9 @@ export async function main(config: TermConfig): Promise<void> {
                 "open a quick session",
                 showSessionError
             ),
-        // There is no session manager dialog yet: Attach to Session… stays out of
-        // the Session menu and the palette until this opens one.
-        openSessionManager: undefined,
+        // Undefined without the dialog, which leaves Attach to Session… out of the
+        // Session menu and the palette.
+        openSessionManager: manager ? () => manager.open(currentSession) : undefined,
     };
     if (menuBar) menuBar.sessionManager = actions.openSessionManager !== undefined;
 
@@ -1479,7 +1529,16 @@ export async function main(config: TermConfig): Promise<void> {
     // the terminal, like the command palette. The connection-closed dialog is excluded.
     // The import/export dialogs only dispatch b3tty-overlay-close when opened without an
     // opener (from the palette); opened from the theme editor, they refocus it instead.
-    for (const overlay of [picker, editor, profileEditor, settingsEditor, aboutDialog, importDialog, exportDialog]) {
+    for (const overlay of [
+        picker,
+        editor,
+        profileEditor,
+        settingsEditor,
+        aboutDialog,
+        importDialog,
+        exportDialog,
+        manager,
+    ]) {
         overlay?.addEventListener("b3tty-overlay-close", () => term.focus(), { signal });
     }
 
@@ -1522,6 +1581,22 @@ export async function main(config: TermConfig): Promise<void> {
             applyThemeLists(response, menuBar, config, activeTheme);
             if (opener && editor?.hasAttribute("open")) void editor.refresh(response.themes, response.name);
             else editor?.open(response.themes, { select: response.name });
+        },
+        { signal }
+    );
+    // Attach in the session manager: dispatched synchronously in its click
+    // handler, so the blank tab can still be opened here. The tab gets the run
+    // token, which its "attached" message swaps for the session's own.
+    manager?.addEventListener(
+        "b3tty-attach-session",
+        (e) => {
+            const { id } = (e as CustomEvent<AttachSessionDetail>).detail;
+            void openSessionTab(
+                openBlankTab,
+                () => prepareAttach(id, getSessions, apiToken(window.location.search)),
+                "attach to the session",
+                showSessionError
+            );
         },
         { signal }
     );

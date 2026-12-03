@@ -139,8 +139,10 @@ func (o *wsOutput) send(p []byte) error {
 //   - "attached": sent once the tab is attached, before any output (the
 //     replay follows), with the session's description and, for a
 //     persistent session, the current run token: the token exchange, so a
-//     tab opened with only its session's token can make REST calls. A
-//     persistent session this /ws created also carries its own token.
+//     tab opened with only its session's token can make REST calls. A tab
+//     on a persistent session that authenticated with the run token (one
+//     this /ws created, or one opened from the session manager) also gets
+//     the session's own token, for its URL.
 //   - "taken-over": another tab attached to the session; the WebSocket
 //     closes next, and the tab must not reconnect on its own.
 //   - "exited": the shell ended, with its exit code (-1 for a signal).
@@ -151,9 +153,11 @@ type sessionControl struct {
 	State    string       `json:"state"`
 	Session  *sessionJSON `json:"session,omitempty"`
 	RunToken string       `json:"runToken,omitempty"`
-	// SessionToken is the session's own token, on "attached" only when this
-	// /ws created the persistent session (default-session: persistent): the
-	// tab puts it in its URL in place of the run token it was opened with.
+	// SessionToken is the session's own token, on "attached" to a persistent
+	// session only when the tab authenticated with the run token (including
+	// a session this /ws created for default-session: persistent): the tab
+	// puts it in its URL in place of the run token, which changes on every
+	// restart. A tab that came with the session's token already has it.
 	SessionToken string `json:"sessionToken,omitempty"`
 	// AltScreen is set on "attached" when the replay leaves the alternate
 	// screen on, so the tab can turn it on first if the replay no longer
@@ -358,7 +362,9 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 	if persistent {
 		attached.RunToken = ts.Token
 	}
-	if created {
+	// No-auth mode has no run token to replace.
+	byRunToken := ts.Token != "" && validateToken(query.Get("token"), ts.Token)
+	if created || (persistent && byRunToken) {
 		attached.SessionToken, _ = ts.Sessions.SessionToken(info.ID)
 	}
 	writeControl(client, attached)

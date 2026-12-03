@@ -353,7 +353,10 @@ export type SessionControl =
           state: "attached";
           session?: SessionInfo;
           runToken?: string;
-          /** The session's own token, when this tab's /ws created the persistent session. */
+          /**
+           * The persistent session's own token, when this tab authenticated with the
+           * run token (opened from the session manager, or default-session created it).
+           */
           sessionToken?: string;
           altScreen?: boolean;
       }

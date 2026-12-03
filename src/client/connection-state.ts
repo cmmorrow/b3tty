@@ -142,7 +142,7 @@ export function parseSessionParams(search: string): { session: string; token: st
 /**
  * The page's query string with session set to the session's id, so a reload or
  * bookmark re-attaches to it even after a rename. token, when given (the session's
- * own token, for a tab whose /ws created the session), replaces the page's token:
+ * own token, for a tab that authenticated with the run token), replaces the page's token:
  * the run token it was opened with changes on every restart. Every other parameter
  * is kept. Returns "" (no query) for no parameters.
  */

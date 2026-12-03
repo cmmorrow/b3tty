@@ -11,6 +11,7 @@ export { type B3ttyMenuBar, type MenuBarColors, isB3ttyMenuBar } from "./menu-ba
 export { type B3ttyPaletteCard, type PaletteCardDetails, isB3ttyPaletteCard } from "./palette-card.ts";
 export { type B3ttyProfileEditor, isB3ttyProfileEditor } from "./profile-editor.ts";
 export { type B3ttySessionBadge, isB3ttySessionBadge } from "./session-badge.ts";
+export { type AttachSessionDetail, type B3ttySessionManager, isB3ttySessionManager } from "./session-manager.ts";
 export { type B3ttySettingsEditor, isB3ttySettingsEditor } from "./settings-editor.ts";
 export {
     type B3ttyThemeEditor,

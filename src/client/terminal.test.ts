@@ -48,6 +48,8 @@ import {
     newTabSearch,
     quickSessionUrl,
     persistentSessionUrl,
+    attachSessionUrl,
+    prepareAttach,
     newSessionRequest,
     openSessionTab,
     sessionErrorReason,
@@ -3384,6 +3386,47 @@ describe("persistentSessionUrl", () => {
 
     it("carries no token in no-auth mode", () => {
         expect(persistentSessionUrl("abc123", "")).toBe("/?session=abc123");
+    });
+});
+
+describe("attachSessionUrl", () => {
+    it("names the session and carries the run token, and nothing from the page", () => {
+        expect(attachSessionUrl("abc123", "run-tok")).toBe("/?session=abc123&token=run-tok");
+    });
+
+    it("carries no token in no-auth mode", () => {
+        expect(attachSessionUrl("abc123", null)).toBe("/?session=abc123");
+    });
+});
+
+describe("prepareAttach", () => {
+    const base = {
+        nickname: "",
+        profile: "default",
+        attached: false,
+        createdAt: "2026-11-28T09:15:00Z",
+        cols: 80,
+        rows: 24,
+    };
+    const list = async () => [
+        { ...base, id: "aaaa0001", mode: "persistent" as const, state: "attached" as const, attached: true },
+        { ...base, id: "aaaa0002", mode: "quick" as const, state: "attached" as const },
+        { ...base, id: "aaaa0003", mode: "persistent" as const, state: "not-responding" as const },
+    ];
+
+    it("returns the session's URL when it can still be attached, even when attached elsewhere", async () => {
+        expect(await prepareAttach("aaaa0001", list, "run")).toBe("/?session=aaaa0001&token=run");
+    });
+
+    it("says why it can't", async () => {
+        await expect(prepareAttach("ffffffff", list, "run")).rejects.toThrow("the session has ended");
+        await expect(prepareAttach("aaaa0002", list, "run")).rejects.toThrow("quick session");
+        await expect(prepareAttach("aaaa0003", list, "run")).rejects.toThrow("can only be ended");
+    });
+
+    it("passes a failed list through", async () => {
+        const down = () => Promise.reject(new TypeError("Failed to fetch"));
+        await expect(prepareAttach("aaaa0001", down, "run")).rejects.toBeInstanceOf(TypeError);
     });
 });
 

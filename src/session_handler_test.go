@@ -898,11 +898,22 @@ func TestTerminalHandlerDefaultSession(t *testing.T) {
 			"closing the tab only detaches it")
 
 		// Re-attaching, as the tab's rewritten URL does, gives no session token.
-		_, ch2, _, err := dialWS(t, s.wsURL(url.Values{"session": {id}, "token": {token}}))
+		conn2, ch2, _, err := dialWS(t, s.wsURL(url.Values{"session": {id}, "token": {token}}))
 		require.NoError(t, err)
 		again := newTabReader(ch2).control("session", "attached")
 		require.NotNil(t, again)
 		assert.Nil(t, again["sessionToken"])
+		require.NoError(t, conn2.Close())
+		require.Eventually(t, func() bool { return sessionState(s.ts, id) == SessionDetached }, hostWait, 10*time.Millisecond)
+
+		// Attaching with the run token (the session manager's Attach) gets it,
+		// so that tab can replace the run token in its URL too.
+		_, ch3, _, err := dialWS(t, s.wsURL(url.Values{"session": {id}, "token": {s.ts.Token}}))
+		require.NoError(t, err)
+		byRun := newTabReader(ch3).control("session", "attached")
+		require.NotNil(t, byRun)
+		assert.Equal(t, token, byRun["sessionToken"])
+		assert.Equal(t, s.ts.Token, byRun["runToken"])
 	})
 
 	t.Run("mode=quick opens a quick session even when the setting says persistent", func(t *testing.T) {
