@@ -49,6 +49,9 @@ import {
     quickSessionUrl,
     persistentSessionUrl,
     attachSessionUrl,
+    profileLabel,
+    setTerminalActive,
+    HIDE_CURSOR,
     prepareAttach,
     newSessionRequest,
     openSessionTab,
@@ -2270,12 +2273,12 @@ describe("applyThemeStyles", () => {
         expect(elements["profile"]!.style["background"]).toBe("#14181d");
     });
 
-    it("does not set profile label colors when the profile element is empty", () => {
+    it("sets profile label colors even when the label is empty, since the session fills it in later", () => {
         const { doc, elements } = makeDomStub();
         elements["profile"]!.textContent = "";
         (globalThis as Record<string, unknown>)["document"] = doc;
         applyThemeStyles({ foreground: "#ffffff", background: "#14181d" }, false);
-        expect(elements["profile"]!.style["color"]).toBeUndefined();
+        expect(elements["profile"]!.style["color"]).toBe("#ffffff");
     });
 
     it("clears profile label background when hasBackgroundImage is true", () => {
@@ -3386,6 +3389,45 @@ describe("persistentSessionUrl", () => {
 
     it("carries no token in no-auth mode", () => {
         expect(persistentSessionUrl("abc123", "")).toBe("/?session=abc123");
+    });
+});
+
+describe("profileLabel", () => {
+    it("labels a named profile and hides the default one", () => {
+        expect(profileLabel("work")).toBe("Profile: work");
+        expect(profileLabel("default")).toBe("");
+        expect(profileLabel("")).toBe("");
+    });
+});
+
+describe("setTerminalActive", () => {
+    const fake = () => {
+        const writes: string[] = [];
+        let blurred = 0;
+        const term = {
+            options: {} as ITerminalOptions,
+            write: (d: string) => void writes.push(d),
+            blur: () => void blurred++,
+        };
+        return { term, writes, blurred: () => blurred };
+    };
+
+    it("inactive: disables input, hides the cursor and blurs", () => {
+        const f = fake();
+        setTerminalActive(f.term, false);
+        expect(f.term.options.disableStdin).toBe(true);
+        expect(f.term.options.cursorInactiveStyle).toBe("none");
+        expect(f.writes).toEqual([HIDE_CURSOR]);
+        expect(f.blurred()).toBe(1);
+    });
+
+    it("active: enables input and leaves the cursor to the attach's reset", () => {
+        const f = fake();
+        setTerminalActive(f.term, true);
+        expect(f.term.options.disableStdin).toBe(false);
+        expect(f.term.options.cursorInactiveStyle).toBe("outline");
+        expect(f.writes).toEqual([]);
+        expect(f.blurred()).toBe(0);
     });
 });
 

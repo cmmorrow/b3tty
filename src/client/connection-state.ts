@@ -193,7 +193,8 @@ export function replayStartsInAltScreen(replay: string, altScreenAtEnd: boolean)
  */
 export interface ConnectionView {
     badge: string | null;
-    dialog: { message: string; action?: string } | null;
+    /** dismissable false leaves out OK, so the action is the only way out. */
+    dialog: { message: string; action?: string; dismissable?: boolean } | null;
 }
 
 /**
@@ -205,7 +206,8 @@ export interface ConnectionView {
  * on every attempt, which must not close a message someone else showed (a session
  * command's error) before it can be read.
  */
-export type ConnectionDialogStep = { kind: "show"; message: string; action?: string } | { kind: "hide" } | null;
+export type ConnectionDialogStep =
+    { kind: "show"; message: string; action?: string; dismissable?: boolean } | { kind: "hide" } | null;
 
 export function connectionDialogStep(
     view: ConnectionView,
@@ -224,6 +226,15 @@ export function exitMessage(code: number | null): string {
     return `Session ended (exit code ${code})`;
 }
 
+/**
+ * Whether keyboard input can reach a session: attached, or opening the first
+ * WebSocket of a connection (page load, Re-attach, Retry). Not while reconnecting
+ * or in a dead phase, where terminal.ts makes the terminal look inactive.
+ */
+export function acceptsInput(state: ConnectionState): boolean {
+    return state.phase === "attached" || (state.phase === "connecting" && state.attempt === 0);
+}
+
 export function connectionView(state: ConnectionState): ConnectionView {
     switch (state.phase) {
         case "reconnecting":
@@ -238,7 +249,12 @@ export function connectionView(state: ConnectionState): ConnectionView {
         case "taken-over":
             return {
                 badge: null,
-                dialog: { message: "This session was taken over by another tab.", action: "Re-attach" },
+                // No OK: closing it would leave a tab that looks live but isn't.
+                dialog: {
+                    message: "This session was taken over by another tab.",
+                    action: "Re-attach",
+                    dismissable: false,
+                },
             };
         case "ended":
             return { badge: null, dialog: { message: exitMessage(state.exitCode) } };
@@ -250,6 +266,7 @@ export function connectionView(state: ConnectionState): ConnectionView {
                         ? "Lost the connection to the session's host. It may have stopped responding."
                         : "Couldn't reconnect. The server may be down, or the session may have ended.",
                     action: "Retry",
+                    dismissable: false,
                 },
             };
         case "closed":

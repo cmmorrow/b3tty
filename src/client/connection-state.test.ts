@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
     MAX_RECONNECT_ATTEMPTS,
+    acceptsInput,
     connectionReducer,
     connectionView,
     connectionDialogStep,
@@ -190,10 +191,10 @@ describe("connectionView", () => {
 
     it("offers Re-attach after a take-over and Retry after giving up", () => {
         const taken = run(persistent(), { type: "attached" }, { type: "taken-over" });
-        expect(connectionView(taken).dialog).toMatchObject({ action: "Re-attach" });
+        expect(connectionView(taken).dialog).toMatchObject({ action: "Re-attach", dismissable: false });
         expect(connectionView(taken).dialog?.message).toContain("taken over by another tab");
         const gaveUp: ConnectionState = { ...persistent(), phase: "disconnected" };
-        expect(connectionView(gaveUp).dialog).toMatchObject({ action: "Retry" });
+        expect(connectionView(gaveUp).dialog).toMatchObject({ action: "Retry", dismissable: false });
         expect(connectionView({ ...gaveUp, hostLost: true }).dialog?.message).toContain("host");
     });
 
@@ -303,6 +304,26 @@ describe("replayStartsInAltScreen", () => {
 
     it("ignores other private modes", () => {
         expect(replayStartsInAltScreen("\x1b[?25l\x1b[?2004h", true)).toBe(true);
+    });
+});
+
+describe("acceptsInput", () => {
+    it("is true while attached and while opening a connection's first WebSocket", () => {
+        expect(acceptsInput(persistent())).toBe(true);
+        expect(acceptsInput(run(persistent(), { type: "attached" }))).toBe(true);
+        const taken = run(persistent(), { type: "attached" }, { type: "taken-over" });
+        expect(acceptsInput(run(taken, { type: "reattach" }))).toBe(true);
+    });
+
+    it("is false while taken over, reconnecting, given up or ended", () => {
+        const attached = run(persistent(), { type: "attached" });
+        expect(acceptsInput(run(attached, { type: "taken-over" }))).toBe(false);
+        const dropped = run(attached, { type: "socket-closed", clean: false });
+        expect(acceptsInput(dropped)).toBe(false);
+        expect(acceptsInput(run(dropped, { type: "retry" }))).toBe(false);
+        expect(acceptsInput({ ...attached, phase: "disconnected" })).toBe(false);
+        expect(acceptsInput(run(attached, { type: "exited", code: 0 }))).toBe(false);
+        expect(acceptsInput(run(initialConnectionState(null), { type: "socket-closed", clean: true }))).toBe(false);
     });
 });
 

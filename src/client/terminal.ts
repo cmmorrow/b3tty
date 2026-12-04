@@ -33,6 +33,7 @@ import {
     postCreateSession,
 } from "./api.ts";
 import {
+    acceptsInput,
     connectionReducer,
     connectionView,
     connectionDialogStep,
@@ -679,12 +680,44 @@ export function applyThemeStyles(
         containerEl.style.background = theme.background || "";
     }
 
+    // Colored even while empty (terminal.css hides it then), since the tab fills it
+    // in from its session's profile once attached (see profileLabel).
     const profileEl = requireElement("profile");
-    if (profileEl.textContent?.trim()) {
-        profileEl.style.color = setLight(theme.foreground);
-        profileEl.style.background = hasBackgroundImage ? "" : setDark(theme.background);
+    profileEl.style.color = setLight(theme.foreground);
+    profileEl.style.background = hasBackgroundImage ? "" : setDark(theme.background);
+}
+
+/**
+ * The bottom-left profile label for a session's profile: "" (hidden) for the
+ * default profile, as the page template does. The tab sets it from the session it
+ * attached to, since the page only knows the profile its own URL named, which a
+ * persistent session's URL (new, attached from the session manager, reloaded, or
+ * re-attached after a restart) doesn't carry.
+ */
+export function profileLabel(profile: string): string {
+    return profile && profile !== "default" ? `Profile: ${profile}` : "";
+}
+
+/**
+ * Makes the terminal look and act live or not. While input can't reach a session
+ * (taken over, reconnecting, given up, ended), keyboard input is disabled and the
+ * cursor hidden, focused or not, so a dead tab doesn't look like a live one. The
+ * cursor comes back with the term.reset() that every "attached" does.
+ */
+export function setTerminalActive(
+    term: Pick<TerminalLike, "write"> & { options: ITerminalOptions; blur(): void },
+    active: boolean
+): void {
+    term.options.disableStdin = !active;
+    term.options.cursorInactiveStyle = active ? "outline" : "none";
+    if (!active) {
+        term.write(HIDE_CURSOR);
+        term.blur();
     }
 }
+
+/** DECTCEM off: hides the cursor until the next reset. */
+export const HIDE_CURSOR = "\x1b[?25l";
 
 /**
  * Applies all config-driven styles to the page: CSS custom properties for font,
@@ -1273,7 +1306,7 @@ export async function main(config: TermConfig): Promise<void> {
         const step = connectionDialogStep(view, conn.phase !== dialogPhase, connectionDialogOpen);
         dialogPhase = conn.phase;
         if (step?.kind === "show") {
-            ui.dialog.show(step.message, { action: step.action });
+            ui.dialog.show(step.message, { action: step.action, dismissable: step.dismissable });
             connectionDialogOpen = true;
         } else if (step?.kind === "hide") {
             ui.dialog.hide();
@@ -1302,6 +1335,7 @@ export async function main(config: TermConfig): Promise<void> {
                 if (msg.session) {
                     currentSession = msg.session.id;
                     sessionManager?.setCurrent(currentSession);
+                    requireElement("profile").textContent = profileLabel(msg.session.profile);
                 }
                 if (config.debug) console.log(`[b3tty] attached to session ${msg.session?.id ?? "?"}`);
                 term.reset();
@@ -1412,6 +1446,7 @@ export async function main(config: TermConfig): Promise<void> {
         if (conn.nickname !== prev.nickname || conn.phase !== prev.phase) {
             document.title = sessionTitle(conn.nickname, pageTitle);
         }
+        if (acceptsInput(conn) !== acceptsInput(prev)) setTerminalActive(term, acceptsInput(conn));
         if (conn.phase === "ended" || conn.phase === "closed") {
             listenerController.abort();
             disableCursor(term);

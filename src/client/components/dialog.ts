@@ -1,8 +1,13 @@
 import { BASE_STYLES, BUTTON_STYLES, DESIGN_TOKENS, OVERLAY_STYLES } from "../design.ts";
 
-/** show()'s options: an action button, shown before OK, that dispatches b3tty-dialog-action. */
+/**
+ * show()'s options: an action button, shown before OK, that dispatches
+ * b3tty-dialog-action; dismissable false hides OK, leaving the action as the only
+ * way to close it.
+ */
 export interface DialogOptions {
     action?: string;
+    dismissable?: boolean;
 }
 
 /**
@@ -77,8 +82,11 @@ if (typeof HTMLElement !== "undefined") {
             const action = shadow.querySelector<HTMLButtonElement>(".action-btn")!;
             action.textContent = options.action ?? "";
             action.hidden = !options.action;
+            const ok = shadow.querySelector<HTMLButtonElement>(".ok-btn")!;
+            // Without an action there must be OK, or the dialog could never close.
+            ok.hidden = options.dismissable === false && !!options.action;
             this.setAttribute("open", "");
-            (options.action ? action : shadow.querySelector<HTMLButtonElement>(".ok-btn")!).focus();
+            (options.action ? action : ok).focus();
         }
 
         hide(): void {
