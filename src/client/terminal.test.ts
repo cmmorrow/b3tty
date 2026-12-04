@@ -52,6 +52,7 @@ import {
     profileLabel,
     setTerminalActive,
     HIDE_CURSOR,
+    SHOW_CURSOR,
     prepareAttach,
     newSessionRequest,
     openSessionTab,
@@ -3421,12 +3422,12 @@ describe("setTerminalActive", () => {
         expect(f.blurred()).toBe(1);
     });
 
-    it("active: enables input and leaves the cursor to the attach's reset", () => {
+    it("active: enables input and shows the cursor again, which term.reset() wouldn't", () => {
         const f = fake();
         setTerminalActive(f.term, true);
         expect(f.term.options.disableStdin).toBe(false);
         expect(f.term.options.cursorInactiveStyle).toBe("outline");
-        expect(f.writes).toEqual([]);
+        expect(f.writes).toEqual([SHOW_CURSOR]);
         expect(f.blurred()).toBe(0);
     });
 });

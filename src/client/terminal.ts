@@ -701,8 +701,11 @@ export function profileLabel(profile: string): string {
 /**
  * Makes the terminal look and act live or not. While input can't reach a session
  * (taken over, reconnecting, given up, ended), keyboard input is disabled and the
- * cursor hidden, focused or not, so a dead tab doesn't look like a live one. The
- * cursor comes back with the term.reset() that every "attached" does.
+ * cursor hidden, focused or not, so a dead tab doesn't look like a live one. Going
+ * live shows the cursor again explicitly: term.reset() doesn't (xterm clears the
+ * hidden flag only on RIS or DECSTR). terminal.ts goes live on "attached", before
+ * the replay is written, so a replay that hides the cursor (a full-screen program)
+ * still wins.
  */
 export function setTerminalActive(
     term: Pick<TerminalLike, "write"> & { options: ITerminalOptions; blur(): void },
@@ -710,13 +713,18 @@ export function setTerminalActive(
 ): void {
     term.options.disableStdin = !active;
     term.options.cursorInactiveStyle = active ? "outline" : "none";
-    if (!active) {
+    if (active) {
+        term.write(SHOW_CURSOR);
+    } else {
         term.write(HIDE_CURSOR);
         term.blur();
     }
 }
 
-/** DECTCEM off: hides the cursor until the next reset. */
+/** DECTCEM on: shows the cursor. */
+export const SHOW_CURSOR = "\x1b[?25h";
+
+/** DECTCEM off: hides the cursor until SHOW_CURSOR (term.reset() keeps it hidden). */
 export const HIDE_CURSOR = "\x1b[?25l";
 
 /**
