@@ -277,6 +277,19 @@ The menu bar is a browser-side control strip that appears at the top of the term
 - **Attach** opens the session in a new browser tab and never replaces the current one. A session attached in another tab asks first, since attaching takes it over: that tab is told so and offers **Re-attach**. The new tab's URL ends up as `?session=<id>&token=<session token>`, so it can be reloaded or bookmarked like any persistent tab. Quick sessions belong to the tab that opened them, and sessions that aren't responding or were started by an older b3tty can't be attached, so they have no Attach.
 - **End** asks first, then kills the session and every program in it. Any session can be ended, including ones that only show End.
 
+## Sessions from the command line
+
+`b3tty session list` prints the running sessions as a table: id, nickname, mode, state (attached, detached, not responding, or older version, as the session manager words them), size, when each started, and whether a tab is attached. `--json` prints the same list as JSON, in the session API's format.
+
+`b3tty session kill <id-or-nickname>` ends a session and prints how it ended, for example `session 1a2b3c4d "work" ended (killed by a signal)`, or `(exit code N)` when its shell exited by itself first. It exits non-zero for a name that matches no session.
+
+Both work whether or not a server is running:
+
+- **Server running** — they ask it, using the port and token in its lock file, so the results are the ones the session manager shows.
+- **No server running** — they read the session registry in `~/.config/b3tty/sessions/` and talk to each session's host themselves. `list` shows the hosts a server would find; a host that has ended is left out, and nothing is deleted. `kill` asks a host that answers to end its session, and reports its exit code. A host that doesn't answer, or that an older b3tty started, gets SIGTERM, then SIGKILL two seconds later. Its exit code can't be known. A session whose host has already gone only has its registry file and socket removed. A pid is signalled only after b3tty checks it is still that session's host, so a pid that another program has reused is never touched. A host that isn't responding can't tell anyone its nickname, so it can only be named by its id.
+
+Sessions are never cleaned up behind your back: a persistent session runs until its shell exits or you end it.
+
 ## Command palette
 
 Press **Ctrl+Shift+;** in the terminal to open the command palette, a keyboard-driven search box for everything the menu bar can do. Type to filter, use **↑**/**↓** to choose, **Enter** to run, and **Esc** (or click outside the palette) to close and return to the terminal.

@@ -14,10 +14,10 @@ import (
 // MAX_NICKNAME_LENGTH caps a session nickname, in characters.
 const MAX_NICKNAME_LENGTH = 64
 
-// sessionJSON is a session as the API and the sessions broadcast describe
+// SessionJSON is a session as the API and the sessions broadcast describe
 // it. It carries metadata only: never terminal output, and never the
 // session's token.
-type sessionJSON struct {
+type SessionJSON struct {
 	ID       string       `json:"id"`
 	Nickname string       `json:"nickname"`
 	Mode     SessionMode  `json:"mode"`
@@ -29,8 +29,8 @@ type sessionJSON struct {
 	Rows     uint16       `json:"rows"`
 }
 
-func newSessionJSON(info SessionInfo) sessionJSON {
-	return sessionJSON{
+func newSessionJSON(info SessionInfo) SessionJSON {
+	return SessionJSON{
 		ID:       info.ID,
 		Nickname: info.Nickname,
 		Mode:     info.Mode,
@@ -44,9 +44,9 @@ func newSessionJSON(info SessionInfo) sessionJSON {
 }
 
 // sessionListJSON describes every live session, oldest first.
-func (ts *TerminalServer) sessionListJSON() []sessionJSON {
+func (ts *TerminalServer) sessionListJSON() []SessionJSON {
 	list := ts.Sessions.List()
-	out := make([]sessionJSON, len(list))
+	out := make([]SessionJSON, len(list))
 	for i, info := range list {
 		out[i] = newSessionJSON(info)
 	}
@@ -66,7 +66,7 @@ type createSessionRequest struct {
 // own token, which its URL carries (see terminalHandler); quick sessions
 // have none.
 type createSessionResponse struct {
-	sessionJSON
+	SessionJSON
 	Token string `json:"token,omitempty"`
 }
 
@@ -109,7 +109,9 @@ func validateNickname(nickname string) string {
 //     own token.
 //   - GET /sessions/<name> describes one session.
 //   - PATCH /sessions/<name> renames one: {"nickname": "..."}.
-//   - DELETE /sessions/<name> kills one.
+//   - DELETE /sessions/<name> kills one. With ?wait=1 it waits up to
+//     SESSION_KILL_WAIT for the session to end and answers with a
+//     SessionEnded (its exit code) instead of 204.
 //
 // <name> is a session id or a running session's nickname, the id tried
 // first. Mutating requests require Sec-Fetch-Site: same-origin; validation
@@ -158,6 +160,24 @@ func (ts *TerminalServer) sessionsHandler(w http.ResponseWriter, r *http.Request
 	case http.MethodPatch:
 		ts.renameSession(w, r, id)
 	case http.MethodDelete:
+		if wait := r.URL.Query().Get("wait"); wait != "" {
+			if wait != "1" {
+				http.Error(w, fmt.Sprintf("wait must be \"1\", not %q", wait), http.StatusBadRequest)
+				return
+			}
+			ended, err := ts.Sessions.KillAndWait(id, SESSION_KILL_WAIT)
+			if err != nil {
+				if errors.Is(err, ErrSessionNotFound) {
+					http.Error(w, err.Error(), http.StatusNotFound)
+					return
+				}
+				Errorf("kill session %s: %v", id, err)
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			writeJSON(w, ended, "sessions")
+			return
+		}
 		if err := ts.Sessions.Kill(id); err != nil {
 			if errors.Is(err, ErrSessionNotFound) {
 				http.Error(w, err.Error(), http.StatusNotFound)
@@ -240,7 +260,7 @@ func (ts *TerminalServer) createSession(w http.ResponseWriter, r *http.Request) 
 	Debugf("session %s: created %s session %q", info.ID, info.Mode, info.Nickname)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	writeJSON(w, createSessionResponse{sessionJSON: newSessionJSON(info), Token: token}, "sessions")
+	writeJSON(w, createSessionResponse{SessionJSON: newSessionJSON(info), Token: token}, "sessions")
 }
 
 func (ts *TerminalServer) renameSession(w http.ResponseWriter, r *http.Request, id string) {
@@ -288,7 +308,7 @@ func (ts *TerminalServer) renameSession(w http.ResponseWriter, r *http.Request, 
 func (ts *TerminalServer) broadcastSessions() {
 	ts.broadcastJSON(struct {
 		Type     string        `json:"type"`
-		Sessions []sessionJSON `json:"sessions"`
+		Sessions []SessionJSON `json:"sessions"`
 	}{Type: "sessions", Sessions: ts.sessionListJSON()})
 }
 

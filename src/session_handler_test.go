@@ -81,7 +81,7 @@ func (s *sessionTestServer) get(t *testing.T, path string, q url.Values) (int, s
 }
 
 type createdSessionJSON struct {
-	sessionJSON
+	SessionJSON
 	Token string `json:"token"`
 }
 
@@ -96,11 +96,11 @@ func (s *sessionTestServer) create(t *testing.T, nickname string) createdSession
 	return c
 }
 
-func (s *sessionTestServer) list(t *testing.T) []sessionJSON {
+func (s *sessionTestServer) list(t *testing.T) []SessionJSON {
 	t.Helper()
 	status, resp := s.do(t, http.MethodGet, "/sessions", "", nil)
 	require.Equal(t, http.StatusOK, status, resp)
-	var list []sessionJSON
+	var list []SessionJSON
 	require.NoError(t, json.Unmarshal([]byte(resp), &list))
 	return list
 }
@@ -253,7 +253,7 @@ func TestSessionsAPI(t *testing.T) {
 
 		list := s.list(t)
 		require.Len(t, list, 1)
-		assert.Equal(t, c.sessionJSON, list[0])
+		assert.Equal(t, c.SessionJSON, list[0])
 		_, raw := s.do(t, http.MethodGet, "/sessions", "", nil)
 		assert.NotContains(t, raw, c.Token, "the list never carries a token")
 		assert.Contains(t, raw, `"createdAt":"`)
@@ -437,6 +437,47 @@ func TestSessionsAPI(t *testing.T) {
 			t.Fatal("the pid was not signalled")
 		}
 		waitRemoved(t, s.ts.Sessions, "0badc0de")
+	})
+
+	t.Run("DELETE ?wait=1 waits for the session to end and reports its exit code", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		c := s.create(t, "waiter")
+		status, resp := s.do(t, http.MethodDelete, "/sessions/waiter?wait=1", "", nil)
+		require.Equal(t, http.StatusOK, status, resp)
+		var ended SessionEnded
+		require.NoError(t, json.Unmarshal([]byte(resp), &ended))
+		assert.Equal(t, c.ID, ended.ID)
+		assert.Equal(t, "waiter", ended.Nickname)
+		assert.True(t, ended.Ended)
+		require.NotNil(t, ended.ExitCode)
+		assert.Equal(t, -1, *ended.ExitCode, "cat was killed by a signal")
+		_, _, ok := s.ts.Sessions.Get(c.ID)
+		assert.False(t, ok, "already removed when the answer comes")
+
+		status, resp = s.do(t, http.MethodDelete, "/sessions/waiter?wait=1", "", nil)
+		assert.Equal(t, http.StatusNotFound, status)
+		assert.Contains(t, resp, "no running session is named")
+	})
+
+	t.Run("DELETE ?wait=1 on a kill-only session reports an unknown exit code", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		pid, done := childProcess(t)
+		sess := newUnreachableSession("0badc0de", pid, syscall.SIGKILL, hostWhileRunning(done), 10*time.Millisecond)
+		require.NoError(t, s.ts.Sessions.adopt(sess, SessionInfo{
+			ID: "0badc0de", Mode: SessionPersistent, PID: pid, CreatedAt: time.Now(), State: SessionNotResp,
+		}, "hung-token"))
+		status, resp := s.do(t, http.MethodDelete, "/sessions/0badc0de?wait=1", "", nil)
+		require.Equal(t, http.StatusOK, status, resp)
+		assert.JSONEq(t, `{"id":"0badc0de","nickname":"","ended":true,"exitCode":null}`, resp)
+	})
+
+	t.Run("DELETE rejects a wait other than 1", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		c := s.create(t, "")
+		status, resp := s.do(t, http.MethodDelete, "/sessions/"+c.ID+"?wait=yes", "", nil)
+		assert.Equal(t, http.StatusBadRequest, status)
+		assert.Contains(t, resp, "wait must be")
+		assert.Len(t, s.list(t), 1, "nothing was killed")
 	})
 }
 

@@ -151,7 +151,7 @@ func (o *wsOutput) send(p []byte) error {
 type sessionControl struct {
 	Type     string       `json:"type"`
 	State    string       `json:"state"`
-	Session  *sessionJSON `json:"session,omitempty"`
+	Session  *SessionJSON `json:"session,omitempty"`
 	RunToken string       `json:"runToken,omitempty"`
 	// SessionToken is the session's own token, on "attached" to a persistent
 	// session only when the tab authenticated with the run token (including

@@ -8,10 +8,12 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -217,50 +219,86 @@ var settingsEditCmd = &cobra.Command{
 // file, i.e. no b3tty server is running.
 var errNoRunningServer = errors.New("no b3tty server is running")
 
-// postToRunningServer fires a best-effort POST to the running b3tty server,
-// located through its lock file rather than the configured port: the lock
-// file holds the port the server actually listens on (which `settings set
-// --port` may have just changed in the config), its protocol, and the auth
-// token the server requires on its API. It returns errNoRunningServer when
-// there is no lock file, and any other error when the server couldn't be
-// reached or didn't answer with a 2xx status. Callers for which the update is
-// optional ignore the error; the server may simply not be running.
+// postToRunningServer fires a best-effort POST to the running b3tty server
+// (see requestRunningServer). It returns errNoRunningServer when there is no
+// lock file, and any other error when the server couldn't be reached or
+// didn't answer with a 2xx status. Callers for which the update is optional
+// ignore the error; the server may simply not be running.
 func postToRunningServer(path string, body any) error {
+	_, err := requestRunningServer(http.MethodPost, path, body, 2*time.Second)
+	return err
+}
+
+// errServerStatus is returned by requestRunningServer for a non-2xx answer.
+// Reason is the server's plain-text reason, which may be empty.
+type errServerStatus struct {
+	Path   string
+	Status int
+	Reason string
+}
+
+func (e *errServerStatus) Error() string {
+	msg := fmt.Sprintf("%s answered %d %s", e.Path, e.Status, http.StatusText(e.Status))
+	if e.Reason != "" {
+		msg += ": " + e.Reason
+	}
+	return msg
+}
+
+// requestRunningServer sends a request to the running b3tty server, located
+// through its lock file rather than the configured port: the lock file holds
+// the port the server actually listens on (which `settings set --port` may
+// have just changed in the config), its protocol, and the auth token the
+// server requires on its API. body, unless nil, is sent as JSON. It returns
+// the response body of a 2xx answer, errNoRunningServer when there is no lock
+// file, an *errServerStatus for any other status, and the transport's error
+// when the server couldn't be reached.
+func requestRunningServer(method, path string, body any, timeout time.Duration) ([]byte, error) {
 	lock, err := src.ReadLockFile()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if lock == nil {
-		return errNoRunningServer
+		return nil, errNoRunningServer
 	}
 	scheme := "http"
-	httpClient := &http.Client{Timeout: 2 * time.Second}
+	httpClient := &http.Client{Timeout: timeout}
 	if lock.Protocol == "https" {
 		scheme = "https"
 		httpClient.Transport = &http.Transport{TLSClientConfig: runningServerTLSConfig(certFile)}
 	}
-	data, err := json.Marshal(body)
-	if err != nil {
-		return err
+	var reqBody io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		reqBody = bytes.NewReader(data)
 	}
 	url := fmt.Sprintf("%s://localhost:%d%s", scheme, lock.Port, path)
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(data))
+	req, err := http.NewRequest(method, url, reqBody)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	if lock.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+lock.Token)
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return fmt.Errorf("%s answered %s", path, resp.Status)
+		return nil, &errServerStatus{Path: path, Status: resp.StatusCode, Reason: strings.TrimSpace(string(data))}
 	}
-	return nil
+	return data, nil
 }
 
 // runningServerTLSConfig returns the TLS settings for reaching the running
