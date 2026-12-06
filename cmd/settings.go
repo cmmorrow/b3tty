@@ -76,8 +76,8 @@ var settingsSetCmd = &cobra.Command{
 	Long: `Updates one or more settings in the b3tty config file. Only the flags you
 explicitly provide are changed; all other settings keep their current values.
 
-Server settings (--port, --no-auth, --no-browser) and terminal dimensions
-(--rows, --columns) require a server restart to take effect. Font,
+Server settings (--port, --no-auth, --no-browser, --show-menubar) and terminal
+dimensions (--rows, --columns) require a server restart to take effect. Font,
 font-size, ligatures, and translucent-shades apply to live sessions
 immediately. default-session applies to tabs opened afterwards; it never
 changes a session that is already open.`,

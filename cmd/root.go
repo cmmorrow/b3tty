@@ -51,11 +51,11 @@ var rootCmd = &cobra.Command{
 	Short:   "A better, browser based TTY",
 	Long: `b3tty is a terminal emulator accessible entirely from your web browser. It is
 built using xterm.js which provides the terminal look and feel using Javascript
-and CSS. A small web server acts as a proxy between a psuedo terminal and the
+and CSS. A small web server acts as a proxy between a pseudo terminal and the
 browser, which communicates over web sockets.
 
 The terminal appearance and server can be configured with command-line flags or
-a configuration yaml file. Use the following command to display availabe server
+a configuration yaml file. Use the following command to display available server
 and terminal configuration options:
 
 	b3tty start --help`,
