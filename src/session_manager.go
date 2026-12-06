@@ -48,7 +48,7 @@ type SessionManagerOptions struct {
 	// SocketPath returns a new session's socket path; nil means the
 	// default placement (SessionSocketPath).
 	SocketPath func(id string) (string, error)
-	// CommandSleep is passed to an in-process fallback session.
+	// CommandSleep is passed to quick sessions, which run in-process.
 	CommandSleep func(time.Duration)
 }
 
@@ -95,8 +95,8 @@ type SessionInfo struct {
 	Profile  string
 	// ClientID is the attached client, or "".
 	ClientID string
-	// InProcess is set for a quick session that runs in the server
-	// because its host couldn't be spawned.
+	// InProcess is set for a quick session, which runs in the server
+	// rather than in a host.
 	InProcess bool
 	// Socket and PID locate the session's host.
 	Socket    string
@@ -168,12 +168,12 @@ func (m *SessionManager) notify() {
 	}
 }
 
-// Create starts a session in a new host and writes its registry file. If a
-// quick session's host can't be spawned, it runs in-process instead, with
-// no registry file, so the terminal still opens; a persistent session
-// can't outlive the server in-process, so its spawn failure is returned,
-// as is a failure to write its registry file, without which no later
-// server could find it.
+// Create starts a session. A persistent session runs in a new host, which
+// outlives the server, and gets a registry file; a spawn failure or a
+// failure to write that file is returned, since without it no later server
+// could find the session. A quick session belongs to its tab and ends with
+// the server, so it runs in the server process, as quick sessions always
+// did, with no host and no registry file.
 func (m *SessionManager) Create(o NewSessionOptions) (SessionInfo, Session, error) {
 	id, err := m.reserve(o.Nickname)
 	if err != nil {
@@ -181,13 +181,9 @@ func (m *SessionManager) Create(o NewSessionOptions) (SessionInfo, Session, erro
 	}
 	info := SessionInfo{ID: id, Mode: o.Mode, Nickname: o.Nickname, Profile: o.ProfileName, Cols: o.Cols, Rows: o.Rows}
 
-	sess, err := m.spawn(id, o, &info)
-	if err != nil {
-		if o.Mode != SessionQuick {
-			return SessionInfo{}, nil, err
-		}
-		Warnf("session host failed to start, running the session in the server: %v", err)
-		local, lerr := newLocalSession(SessionOptions{
+	var sess Session
+	if o.Mode == SessionQuick {
+		local, err := newLocalSession(SessionOptions{
 			ID:           id,
 			Mode:         o.Mode,
 			Profile:      o.Profile,
@@ -195,12 +191,14 @@ func (m *SessionManager) Create(o NewSessionOptions) (SessionInfo, Session, erro
 			Rows:         o.Rows,
 			CommandSleep: m.opts.CommandSleep,
 		})
-		if lerr != nil {
-			return SessionInfo{}, nil, lerr
+		if err != nil {
+			return SessionInfo{}, nil, err
 		}
 		sess = local
 		info.InProcess = true
 		info.CreatedAt = time.Now()
+	} else if sess, err = m.spawn(id, o, &info); err != nil {
+		return SessionInfo{}, nil, err
 	}
 	ms := &managedSession{sess: sess, info: info, removed: make(chan struct{})}
 	abandon := func(err error) (SessionInfo, Session, error) {
@@ -393,7 +391,7 @@ func (m *SessionManager) watch(id string, ms *managedSession) {
 		Infof("session %s %q (%s) ended with exit code %s at %s",
 			id, info.Nickname, info.Mode, code, time.Now().Format(time.RFC3339))
 	case info.Mode == SessionQuick:
-		// A quick host ends when its owner connection does.
+		// A quick session runs in the server and has no host to keep.
 		Debugf("session %s: quick session closed", id)
 	case dropped && !closed:
 		// The connection broke but the host may still be running: dial it
@@ -626,13 +624,10 @@ func (m *SessionManager) Closed() bool {
 	return m.closed
 }
 
-// Shutdown is called when the server stops. It kills quick sessions and
-// drops the connections to persistent hosts, which keep running, as do
-// kill-only ones. Quick hosts would exit on their own once this process's
-// end closed their connections; closing them here makes that prompt. It
-// waits up to SESSION_SHUTDOWN_WAIT for the sessions to be removed, so
-// quick sessions' registry files are gone when it returns. Create fails
-// afterward.
+// Shutdown is called when the server stops. It kills quick sessions, which
+// run in the server, and drops the connections to persistent hosts, which
+// keep running, as do kill-only ones. It waits up to SESSION_SHUTDOWN_WAIT
+// for the killed sessions to be removed. Create fails afterward.
 func (m *SessionManager) Shutdown() {
 	m.mu.Lock()
 	m.closed = true

@@ -260,7 +260,7 @@ Every tab runs its shell in a session, and a session is one of two kinds:
 - **Quick** — the session belongs to its tab: closing or reloading the tab ends it, and so does stopping the server. This is how b3tty has always worked, and it is the default.
 - **Persistent** — the session keeps running after its tab closes, and after the server stops or restarts, until its shell exits or you end it. Any tab can attach to it later and pick up where it left off.
 
-A tab whose URL names no session opens the kind set by `default-session` (see [`terminal`](#terminal)). Each session runs in its own small b3tty process (a *session host*), which is what lets a persistent session outlive the server. Sessions don't survive logging out or rebooting the machine.
+A tab whose URL names no session opens the kind set by `default-session` (see [`terminal`](#terminal)). A quick session's shell runs under the b3tty server itself. A persistent session's shell runs under its own small b3tty process (a *session host*), which is what lets it outlive the server. Sessions don't survive logging out or rebooting the machine.
 
 ### Starting sessions
 
@@ -306,7 +306,7 @@ Sessions are never cleaned up behind your back: a persistent session runs until 
 
 ### Where session files live
 
-Each running session has a registry file, `~/.config/b3tty/sessions/<id>.json`, and a socket its host listens on, `<id>.sock` in the same directory (or in a private directory under `$XDG_RUNTIME_DIR` or `$TMPDIR` when that path would be too long for a socket). The directory and files are readable only by your user, since a persistent session's registry file holds its token. The server and `b3tty session` keep this directory up to date: a session's files are removed when it ends, and leftovers are cleaned up when the server starts.
+Each persistent session has a registry file, `~/.config/b3tty/sessions/<id>.json`, and a socket its host listens on, `<id>.sock` in the same directory (or in a private directory under `$XDG_RUNTIME_DIR` or `$TMPDIR` when that path would be too long for a socket). The directory and files are readable only by your user, since a persistent session's registry file holds its token. The server and `b3tty session` keep this directory up to date: a session's files are removed when it ends, and leftovers are cleaned up when the server starts.
 
 ## Menu bar
 
@@ -508,7 +508,7 @@ Debug mode has no effect on normal terminal operation and is intended for develo
 
 ## Architecture
 
-b3tty uses a client/server model to enable the connection from a web browser to a pseudo terminal. When the server is started, a url where b3tty can be accessed from a web browser is displayed. When the url is visited through a web browser, the server renders an HTML page containing a JSON configuration object (`window.B3TTY`) with the terminal settings, then loads the frontend JavaScript bundle. The frontend determines the width of the browser window to know how many columns to use, then opens a WebSocket connection with that size. The server starts a session host, a copy of b3tty that owns a new pseudo terminal sized to those dimensions, and relays between it and the WebSocket over a Unix socket (see [Sessions](#sessions)). All keyboard input is forwarded over the WebSocket to the pseudo terminal, and any output from the pseudo terminal is sent back and displayed on the page.
+b3tty uses a client/server model to enable the connection from a web browser to a pseudo terminal. When the server is started, a url where b3tty can be accessed from a web browser is displayed. When the url is visited through a web browser, the server renders an HTML page containing a JSON configuration object (`window.B3TTY`) with the terminal settings, then loads the frontend JavaScript bundle. The frontend determines the width of the browser window to know how many columns to use, then opens a WebSocket connection with that size. For a quick session, the server starts a new pseudo terminal sized to those dimensions itself; for a persistent one, it starts a session host, a copy of b3tty that owns the pseudo terminal, and relays between it and the WebSocket over a Unix socket (see [Sessions](#sessions)). All keyboard input is forwarded over the WebSocket to the pseudo terminal, and any output from the pseudo terminal is sent back and displayed on the page.
 
 When the shell exits, `[exited]` is written to the terminal, the cursor is hidden, and a dialog shows the shell's exit code (or that it was killed by a signal). When the WebSocket connection closes unexpectedly without an exit (e.g. a network drop), a dialog says the connection has been closed instead.
 

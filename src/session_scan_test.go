@@ -108,19 +108,27 @@ func TestSessionManagerRegistry(t *testing.T) {
 	t.Run("writes a file for a new session and deletes it when the session is killed", func(t *testing.T) {
 		dir := shortTempDir(t)
 		m := newRegistryManager(t, dir, SessionManagerOptions{})
-		info, _, err := m.Create(catSession(SessionQuick, ""))
+		info, _, err := m.Create(catSession(SessionPersistent, ""))
 		require.NoError(t, err)
 
 		rec, err := readSessionRecord(sessionRecordPath(dir, info.ID))
 		require.NoError(t, err)
-		assert.Equal(t, SessionQuick, rec.Mode)
+		assert.Equal(t, SessionPersistent, rec.Mode)
 		assert.Equal(t, info.Socket, rec.Socket)
 		assert.Equal(t, info.PID, rec.PID)
 		assert.Equal(t, info.CreatedAt.Unix(), rec.CreatedAt)
-		assert.Empty(t, rec.Token, "a quick session has no token")
 
 		require.NoError(t, m.Kill(info.ID))
 		waitRecordGone(t, dir, info.ID)
+	})
+
+	t.Run("a quick session, which runs in the server, has no file", func(t *testing.T) {
+		dir := shortTempDir(t)
+		m := newRegistryManager(t, dir, SessionManagerOptions{})
+		info, _, err := m.Create(catSession(SessionQuick, ""))
+		require.NoError(t, err)
+		assert.True(t, info.InProcess)
+		assert.False(t, recordExists(dir, info.ID))
 	})
 
 	t.Run("an exited session is logged and its file deleted", func(t *testing.T) {
@@ -141,17 +149,14 @@ func TestSessionManagerRegistry(t *testing.T) {
 		assert.Equal(t, 1, strings.Count(logged, "ended with exit code"), "one line per session")
 	})
 
-	t.Run("Shutdown deletes quick sessions' files and keeps persistent ones", func(t *testing.T) {
+	t.Run("Shutdown keeps persistent sessions' files", func(t *testing.T) {
 		dir := shortTempDir(t)
 		m := newRegistryManager(t, dir, SessionManagerOptions{})
-		quick, _, err := m.Create(catSession(SessionQuick, ""))
-		require.NoError(t, err)
 		persistent, _, err := m.Create(catSession(SessionPersistent, ""))
 		require.NoError(t, err)
 		t.Cleanup(func() { killHostAt(persistent.Socket) })
 
 		m.Shutdown()
-		assert.False(t, recordExists(dir, quick.ID), "quick file deleted by the time Shutdown returns")
 		assert.True(t, recordExists(dir, persistent.ID), "persistent file kept")
 	})
 
@@ -187,7 +192,7 @@ func TestSessionManagerRegistry(t *testing.T) {
 		assert.False(t, ok, "quick sessions have no token")
 
 		mu.Lock()
-		require.Len(t, specs, 2)
+		require.Len(t, specs, 1, "only the persistent session spawned a host")
 		for _, s := range specs {
 			assert.NotContains(t, s, token, "the token is not in the spawn spec")
 		}
@@ -214,7 +219,7 @@ func TestSessionManagerRegistry(t *testing.T) {
 		assert.Equal(t, SessionDetached, m.List()[0].State)
 	})
 
-	t.Run("a failed record write fails a persistent session and not a quick one", func(t *testing.T) {
+	t.Run("a failed record write fails a persistent session; a quick one has none", func(t *testing.T) {
 		base := shortTempDir(t)
 		notADir := filepath.Join(base, "file")
 		require.NoError(t, os.WriteFile(notADir, nil, 0o600))
@@ -225,12 +230,8 @@ func TestSessionManagerRegistry(t *testing.T) {
 		assert.Error(t, err)
 		assert.Empty(t, m.List(), "its host was ended")
 
-		var q SessionInfo
-		logged := captureLog(func() {
-			q, _, err = m.Create(catSession(SessionQuick, ""))
-		})
+		q, _, err := m.Create(catSession(SessionQuick, ""))
 		require.NoError(t, err)
-		assert.Contains(t, logged, "write session record")
 		_, _, ok := m.Get(q.ID)
 		assert.True(t, ok)
 	})

@@ -337,7 +337,7 @@ func Serve(ts *TerminalServer, shouldOpenBrowser bool, useTLS bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		// Shutdown doesn't wait for hijacked connections (the WebSockets),
-		// so end their sessions here: quick hosts exit, persistent ones
+		// so end their sessions here: quick sessions end, persistent hosts
 		// keep running.
 		ts.Sessions.Shutdown()
 		if err = httpServer.Shutdown(ctx); err != nil {

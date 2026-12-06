@@ -126,14 +126,14 @@ func waitRemoved(t *testing.T, m *SessionManager, id string) {
 }
 
 func TestSessionManager(t *testing.T) {
-	t.Run("creates a quick session in a host and relays input and output", func(t *testing.T) {
+	t.Run("creates a quick session in the server and relays input and output", func(t *testing.T) {
 		m := newTestManager(t, spawnInProcessHost)
 		info, sess, err := m.Create(catSession(SessionQuick, ""))
 		require.NoError(t, err)
 		assert.True(t, ValidSessionID(info.ID))
 		assert.Equal(t, SessionQuick, info.Mode)
-		assert.False(t, info.InProcess)
-		assert.IsType(t, &RemoteSession{}, sess)
+		assert.True(t, info.InProcess)
+		assert.IsType(t, &localSession{}, sess)
 		got, gotInfo, ok := m.Get(info.ID)
 		require.True(t, ok)
 		assert.Same(t, sess, got)
@@ -226,7 +226,7 @@ func TestSessionManager(t *testing.T) {
 		_, _, err = m.Create(catSession(SessionPersistent, "work"))
 		assert.ErrorIs(t, err, ErrNicknameTaken)
 
-		second, _, err := m.Create(catSession(SessionQuick, ""))
+		second, _, err := m.Create(catSession(SessionPersistent, ""))
 		require.NoError(t, err)
 		_, _, err = m.Create(catSession(SessionQuick, ""))
 		require.NoError(t, err, "an empty nickname is never taken")
@@ -248,30 +248,21 @@ func TestSessionManager(t *testing.T) {
 		require.NoError(t, err)
 	})
 
-	t.Run("a quick session falls back to in-process when its host can't be spawned", func(t *testing.T) {
+	t.Run("a quick session never spawns a host", func(t *testing.T) {
+		spawned := false
 		m := newTestManager(t, func(SessionHostSpec) (*SpawnedHost, error) {
+			spawned = true
 			return nil, errors.New("exec failed")
 		})
-		var (
-			info SessionInfo
-			sess Session
-			err  error
-		)
-		logged := captureLog(func() { info, sess, err = m.Create(catSession(SessionQuick, "")) })
+		info, sess, err := m.Create(catSession(SessionQuick, ""))
 		require.NoError(t, err)
-		assert.Contains(t, logged, "[WARN ]")
-		assert.Contains(t, logged, "exec failed")
+		assert.False(t, spawned)
 		assert.True(t, info.InProcess)
-		assert.IsType(t, &localSession{}, sess)
-
-		var out collector
-		_, err = m.Attach(info.ID, "tab", &out, nil)
-		require.NoError(t, err)
-		_, err = sess.Write([]byte("fallbackmarker\n"))
-		require.NoError(t, err)
-		require.Eventually(t, func() bool { return strings.Contains(out.String(), "fallbackmarker") }, hostWait, 5*time.Millisecond)
+		assert.Zero(t, info.PID)
+		assert.Empty(t, info.Socket)
 		require.NoError(t, m.Kill(info.ID))
 		waitRemoved(t, m, info.ID)
+		<-sess.Done()
 	})
 
 	t.Run("a persistent session's spawn failure is an error, not a fallback", func(t *testing.T) {
@@ -281,20 +272,6 @@ func TestSessionManager(t *testing.T) {
 		_, _, err := m.Create(catSession(SessionPersistent, ""))
 		assert.ErrorContains(t, err, "exec failed")
 		assert.Empty(t, m.List())
-	})
-
-	t.Run("a bad socket path falls back for a quick session", func(t *testing.T) {
-		m := NewSessionManager(SessionManagerOptions{
-			Spawn:        spawnInProcessHost,
-			SocketPath:   func(string) (string, error) { return "", errors.New("socket path too long") },
-			CommandSleep: func(time.Duration) {},
-		})
-		t.Cleanup(m.Shutdown)
-		var info SessionInfo
-		var err error
-		captureLog(func() { info, _, err = m.Create(catSession(SessionQuick, "")) })
-		require.NoError(t, err)
-		assert.True(t, info.InProcess)
 	})
 
 	t.Run("Create fails after Shutdown", func(t *testing.T) {
@@ -313,23 +290,25 @@ func TestSessionManager(t *testing.T) {
 	})
 }
 
-// TestSessionManagerRealHosts runs real host processes, to check what only
-// a separate process shows: shutdown ends quick hosts and leaves persistent
-// ones running.
+// TestSessionManagerRealHosts runs a real host process, to check what only
+// a separate process shows: shutdown ends quick sessions, which run in the
+// server, and leaves persistent hosts running.
 func TestSessionManagerRealHosts(t *testing.T) {
 	m := newTestManager(t, realHostSpawner(t))
-	quick, _, err := m.Create(catSession(SessionQuick, ""))
+	_, quick, err := m.Create(catSession(SessionQuick, ""))
 	require.NoError(t, err)
 	persistent, _, err := m.Create(catSession(SessionPersistent, "survivor"))
 	require.NoError(t, err)
-	assert.NotEqual(t, os.Getpid(), quick.PID)
-	assert.False(t, processGone(quick.PID))
+	assert.NotEqual(t, os.Getpid(), persistent.PID)
 	assert.False(t, processGone(persistent.PID))
 	t.Cleanup(func() { _ = syscall.Kill(persistent.PID, syscall.SIGKILL) })
 
 	m.Shutdown()
-	require.Eventually(t, func() bool { return processGone(quick.PID) }, hostWait, 10*time.Millisecond,
-		"a quick host exits when the server shuts down")
+	select {
+	case <-quick.Done():
+	case <-time.After(hostWait):
+		t.Fatal("a quick session ends when the server shuts down")
+	}
 
 	// The persistent host keeps running and can be re-connected.
 	rs, hello, err := DialRemoteSession(persistent.Socket)

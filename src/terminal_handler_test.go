@@ -350,6 +350,7 @@ func TestLogFirstSessionTiming(t *testing.T) {
 func TestTerminalHandlerRealHost(t *testing.T) {
 	ts := newTestTerminalServer()
 	ts.Profiles["default"] = Profile{Shell: "/bin/sh"}
+	ts.Client.DefaultSession = SESSION_MODE_PERSISTENT
 	ts.Sessions = newTestManager(t, realHostSpawner(t))
 	wsURL := newWSTestServer(t, ts)
 	conn, ch, _, err := dialAndRead(t, wsURL, nil)
@@ -361,15 +362,22 @@ func TestTerminalHandlerRealHost(t *testing.T) {
 
 	list := ts.Sessions.List()
 	require.Len(t, list, 1)
-	assert.Equal(t, SessionQuick, list[0].Mode)
+	assert.Equal(t, SessionPersistent, list[0].Mode)
 	assert.False(t, list[0].InProcess)
 	pid := list[0].PID
 	require.NotEqual(t, os.Getpid(), pid, "the shell runs in a host process")
 	assert.False(t, processGone(pid))
 
+	// Closing the tab only detaches; ending the session ends its host.
 	require.NoError(t, conn.Close())
+	require.Eventually(t, func() bool {
+		l := ts.Sessions.List()
+		return len(l) == 1 && l[0].State == SessionDetached
+	}, hostWait, 10*time.Millisecond, "closing the WebSocket detaches")
+	assert.False(t, processGone(pid))
+	require.NoError(t, ts.Sessions.Kill(list[0].ID))
 	require.Eventually(t, func() bool { return processGone(pid) }, hostWait, 10*time.Millisecond,
-		"closing the WebSocket ends the host process")
+		"ending the session ends the host process")
 	require.Eventually(t, func() bool { return len(ts.Sessions.List()) == 0 }, hostWait, 10*time.Millisecond)
 	_, err = os.Stat(list[0].Socket)
 	assert.ErrorIs(t, err, os.ErrNotExist, "the host removed its socket")

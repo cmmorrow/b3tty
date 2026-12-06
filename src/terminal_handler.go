@@ -295,7 +295,7 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 		info, sess, err = ts.Sessions.Create(opts)
 		if err != nil && mode == SessionPersistent {
 			// A persistent session needs its own host; the tab still gets a
-			// shell, as a quick session (which can run in-process).
+			// shell, as a quick session, which runs in the server.
 			Warnf("start persistent session: %v; opening a quick session instead", err)
 			opts.Mode = SessionQuick
 			info, sess, err = ts.Sessions.Create(opts)
