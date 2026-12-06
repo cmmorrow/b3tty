@@ -1,0 +1,1009 @@
+package src
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+// sessionTestServer is a real HTTP server with every route (newMux), whose
+// default profile runs cat. Sessions left when the test ends are killed.
+type sessionTestServer struct {
+	ts   *TerminalServer
+	base string // http://host:port
+}
+
+func newSessionTestServer(t *testing.T) *sessionTestServer {
+	t.Helper()
+	ts := newCatTestServer()
+	server := httptest.NewServer(ts.newMux())
+	t.Cleanup(func() {
+		for _, s := range ts.Sessions.List() {
+			_ = ts.Sessions.Kill(s.ID)
+		}
+		require.Eventually(t, func() bool { return len(ts.Sessions.List()) == 0 }, hostWait, 10*time.Millisecond)
+		server.Close()
+		ts.Sessions.Shutdown()
+	})
+	return &sessionTestServer{ts: ts, base: server.URL}
+}
+
+// do sends an API request with the run token and returns the status and
+// body. header may add or override headers.
+func (s *sessionTestServer) do(t *testing.T, method, path, body string, header http.Header) (int, string) {
+	t.Helper()
+	return s.doWithToken(t, method, path, body, s.ts.Token, header)
+}
+
+func (s *sessionTestServer) doWithToken(t *testing.T, method, path, body, token string, header http.Header) (int, string) {
+	t.Helper()
+	req, err := http.NewRequest(method, s.base+path, strings.NewReader(body))
+	require.NoError(t, err)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	for k, v := range header {
+		req.Header[k] = v
+	}
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, string(data)
+}
+
+// get fetches a page route (/, /background) with a query string.
+func (s *sessionTestServer) get(t *testing.T, path string, q url.Values) (int, string) {
+	t.Helper()
+	resp, err := http.Get(s.base + path + "?" + q.Encode())
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, string(data)
+}
+
+type createdSessionJSON struct {
+	SessionJSON
+	Token string `json:"token"`
+}
+
+// create makes a persistent session through POST /sessions.
+func (s *sessionTestServer) create(t *testing.T, nickname string) createdSessionJSON {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{"mode": "persistent", "nickname": nickname})
+	status, resp := s.do(t, http.MethodPost, "/sessions", string(body), nil)
+	require.Equal(t, http.StatusCreated, status, resp)
+	var c createdSessionJSON
+	require.NoError(t, json.Unmarshal([]byte(resp), &c))
+	return c
+}
+
+func (s *sessionTestServer) list(t *testing.T) []SessionJSON {
+	t.Helper()
+	status, resp := s.do(t, http.MethodGet, "/sessions", "", nil)
+	require.Equal(t, http.StatusOK, status, resp)
+	var list []SessionJSON
+	require.NoError(t, json.Unmarshal([]byte(resp), &list))
+	return list
+}
+
+// wsURL is /ws with the given query parameters.
+func (s *sessionTestServer) wsURL(q url.Values) string {
+	return "ws" + strings.TrimPrefix(s.base, "http") + "/ws?" + q.Encode()
+}
+
+// wsMessage is one message read from a WebSocket.
+type wsMessage struct {
+	text bool
+	data []byte
+}
+
+// dialWS dials /ws and reads it on one goroutine, publishing every message
+// with its type until the connection closes, when the channel is closed.
+func dialWS(t *testing.T, wsURL string) (*websocket.Conn, <-chan wsMessage, *http.Response, error) {
+	t.Helper()
+	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		return nil, nil, resp, err
+	}
+	t.Cleanup(func() { conn.Close() })
+	ch := make(chan wsMessage, 256)
+	go func() {
+		defer close(ch)
+		for {
+			typ, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			ch <- wsMessage{text: typ == websocket.TextMessage, data: data}
+		}
+	}()
+	return conn, ch, resp, nil
+}
+
+// tabReader reads a dialWS channel, keeping binary output and JSON control
+// messages apart.
+type tabReader struct {
+	ch       <-chan wsMessage
+	output   strings.Builder
+	controls []map[string]any
+	closed   bool
+}
+
+func newTabReader(ch <-chan wsMessage) *tabReader { return &tabReader{ch: ch} }
+
+// until reads until done reports true, the connection closes, or hostWait
+// passes, and returns whether done reported true.
+func (r *tabReader) until(done func() bool) bool {
+	deadline := time.NewTimer(hostWait)
+	defer deadline.Stop()
+	for !done() {
+		if r.closed {
+			return false
+		}
+		select {
+		case m, ok := <-r.ch:
+			if !ok {
+				r.closed = true
+				continue
+			}
+			if !m.text {
+				r.output.Write(m.data)
+				continue
+			}
+			var msg map[string]any
+			if json.Unmarshal(m.data, &msg) == nil {
+				r.controls = append(r.controls, msg)
+			}
+		case <-deadline.C:
+			return false
+		}
+	}
+	return true
+}
+
+// control waits for a control message of type typ (and, for "session",
+// state) and returns the first one.
+func (r *tabReader) control(typ, state string) map[string]any {
+	var found map[string]any
+	r.until(func() bool {
+		for _, c := range r.controls {
+			if c["type"] == typ && (state == "" || c["state"] == state) {
+				found = c
+				return true
+			}
+		}
+		return false
+	})
+	return found
+}
+
+func (r *tabReader) waitOutput(want string) bool {
+	return r.until(func() bool { return strings.Contains(r.output.String(), want) })
+}
+
+func (r *tabReader) waitClosed() bool {
+	r.until(func() bool { return false })
+	return r.closed
+}
+
+func sessionState(ts *TerminalServer, id string) SessionState {
+	_, info, ok := ts.Sessions.Get(id)
+	if !ok {
+		return ""
+	}
+	return info.State
+}
+
+// keepHostKillable holds a second connection to the in-process host on
+// socket and kills the session through it when the test ends, for tests
+// in which the manager drops the host and removes its socket.
+func keepHostKillable(t *testing.T, socket string) {
+	t.Helper()
+	rs, _, err := DialRemoteSession(socket)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = rs.Kill()
+		select {
+		case <-rs.Done():
+		case <-time.After(hostWait):
+		}
+		_ = rs.Close()
+	})
+}
+
+func crossSite() http.Header { return http.Header{"Sec-Fetch-Site": {"cross-site"}} }
+
+// ---------------------------------------------------------------------------
+// REST endpoints
+// ---------------------------------------------------------------------------
+
+func TestSessionsAPI(t *testing.T) {
+	t.Run("POST creates a persistent session with its own token, and GET lists it", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		c := s.create(t, "builder")
+		assert.Len(t, c.ID, 8)
+		assert.Equal(t, "builder", c.Nickname)
+		assert.Equal(t, SessionPersistent, c.Mode)
+		assert.Equal(t, "default", c.Profile)
+		assert.Equal(t, SessionDetached, c.State)
+		assert.False(t, c.Attached)
+		assert.Equal(t, uint16(80), c.Cols, "the configured size")
+		assert.Len(t, c.Token, TOKEN_LENGTH)
+		want, _ := s.ts.Sessions.SessionToken(c.ID)
+		assert.Equal(t, want, c.Token)
+
+		list := s.list(t)
+		require.Len(t, list, 1)
+		assert.Equal(t, c.SessionJSON, list[0])
+		_, raw := s.do(t, http.MethodGet, "/sessions", "", nil)
+		assert.NotContains(t, raw, c.Token, "the list never carries a token")
+		assert.Contains(t, raw, `"createdAt":"`)
+	})
+
+	t.Run("POST takes a size and a profile", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		s.ts.Profiles["other"] = Profile{Shell: "cat"}
+		status, resp := s.do(t, http.MethodPost, "/sessions", `{"profile":"other","cols":100,"rows":30}`, nil)
+		require.Equal(t, http.StatusCreated, status, resp)
+		var c createdSessionJSON
+		require.NoError(t, json.Unmarshal([]byte(resp), &c))
+		assert.Equal(t, "other", c.Profile)
+		assert.Equal(t, uint16(100), c.Cols)
+		assert.Equal(t, uint16(30), c.Rows)
+		assert.Equal(t, SessionPersistent, c.Mode, "persistent is the default mode")
+	})
+
+	t.Run("POST rejects bad requests with a 400 and a reason", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		s.create(t, "taken")
+		for name, tc := range map[string]struct{ body, reason string }{
+			"quick mode":           {`{"mode":"quick"}`, "quick sessions are opened by a tab"},
+			"unknown mode":         {`{"mode":"forever"}`, "mode must be"},
+			"unknown profile":      {`{"profile":"nope"}`, `no profile is named "nope"`},
+			"id-shaped nickname":   {`{"nickname":"deadbeef"}`, "must not look like a session id"},
+			"control character":    {`{"nickname":"a\u0007b"}`, "control characters"},
+			"surrounding spaces":   {`{"nickname":" a"}`, "spaces"},
+			"too long":             {`{"nickname":"` + strings.Repeat("x", MAX_NICKNAME_LENGTH+1) + `"}`, "at most"},
+			"taken nickname":       {`{"nickname":"taken"}`, "already used by a running session"},
+			"unknown field":        {`{"nick":"x"}`, "invalid request body"},
+			"malformed JSON":       {`{`, "invalid request body"},
+			"wrong type for field": {`{"cols":"80"}`, "invalid request body"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				status, resp := s.do(t, http.MethodPost, "/sessions", tc.body, nil)
+				assert.Equal(t, http.StatusBadRequest, status)
+				assert.Contains(t, resp, tc.reason)
+			})
+		}
+		assert.Len(t, s.list(t), 1, "nothing else was created")
+	})
+
+	t.Run("mutating requests from another site are refused", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		c := s.create(t, "keep")
+		status, _ := s.do(t, http.MethodPost, "/sessions", `{}`, crossSite())
+		assert.Equal(t, http.StatusForbidden, status)
+		status, _ = s.do(t, http.MethodPatch, "/sessions/"+c.ID, `{"nickname":"x"}`, crossSite())
+		assert.Equal(t, http.StatusForbidden, status)
+		status, _ = s.do(t, http.MethodDelete, "/sessions/"+c.ID, "", crossSite())
+		assert.Equal(t, http.StatusForbidden, status)
+		list := s.list(t)
+		require.Len(t, list, 1)
+		assert.Equal(t, "keep", list[0].Nickname)
+	})
+
+	t.Run("GET, PATCH and DELETE name a session by id or by nickname", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		c := s.create(t, "first")
+		status, resp := s.do(t, http.MethodGet, "/sessions/first", "", nil)
+		require.Equal(t, http.StatusOK, status, resp)
+		assert.Contains(t, resp, `"id":"`+c.ID+`"`)
+		status, _ = s.do(t, http.MethodGet, "/sessions/"+c.ID, "", nil)
+		assert.Equal(t, http.StatusOK, status)
+
+		status, resp = s.do(t, http.MethodPatch, "/sessions/first", `{"nickname":"second"}`, nil)
+		require.Equal(t, http.StatusOK, status, resp)
+		assert.Contains(t, resp, `"nickname":"second"`)
+		status, _ = s.do(t, http.MethodGet, "/sessions/first", "", nil)
+		assert.Equal(t, http.StatusNotFound, status, "the old nickname no longer names it")
+
+		status, _ = s.do(t, http.MethodDelete, "/sessions/second", "", nil)
+		assert.Equal(t, http.StatusNoContent, status)
+		waitRemoved(t, s.ts.Sessions, c.ID)
+	})
+
+	t.Run("an id is tried before a nickname", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		a := s.create(t, "")
+		b := s.create(t, "")
+		// The API won't set an id-shaped nickname; the manager will.
+		require.NoError(t, s.ts.Sessions.Rename(b.ID, a.ID))
+		id, ok := s.ts.Sessions.Resolve(a.ID)
+		require.True(t, ok)
+		assert.Equal(t, a.ID, id)
+	})
+
+	t.Run("PATCH sends the rename to the host", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		c := s.create(t, "")
+		status, resp := s.do(t, http.MethodPatch, "/sessions/"+c.ID, `{"nickname":"renamed"}`, nil)
+		require.Equal(t, http.StatusOK, status, resp)
+		_, info, _ := s.ts.Sessions.Get(c.ID)
+		require.Eventually(t, func() bool {
+			rs, hello, err := DialRemoteSession(info.Socket)
+			if err != nil {
+				return false
+			}
+			_ = rs.Close()
+			return hello.Nickname == "renamed"
+		}, hostWait, 10*time.Millisecond)
+	})
+
+	t.Run("PATCH rejects a nickname another running session has, and bad bodies", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		s.create(t, "alpha")
+		b := s.create(t, "beta")
+		status, resp := s.do(t, http.MethodPatch, "/sessions/beta", `{"nickname":"alpha"}`, nil)
+		assert.Equal(t, http.StatusBadRequest, status)
+		assert.Contains(t, resp, "already used by a running session")
+		status, _ = s.do(t, http.MethodPatch, "/sessions/beta", `{"nickname":"beta"}`, nil)
+		assert.Equal(t, http.StatusOK, status, "keeping its own nickname is no collision")
+		status, resp = s.do(t, http.MethodPatch, "/sessions/beta", `{}`, nil)
+		assert.Equal(t, http.StatusBadRequest, status)
+		assert.Contains(t, resp, "nickname is required")
+		status, _ = s.do(t, http.MethodPatch, "/sessions/beta", `{"nickname":"0123abcd"}`, nil)
+		assert.Equal(t, http.StatusBadRequest, status)
+		status, resp = s.do(t, http.MethodPatch, "/sessions/beta", `{"nickname":""}`, nil)
+		require.Equal(t, http.StatusOK, status, resp)
+		assert.Contains(t, resp, `"nickname":""`, `"" clears it`)
+		_, info, _ := s.ts.Sessions.Get(b.ID)
+		assert.Empty(t, info.Nickname)
+	})
+
+	t.Run("unknown sessions and methods", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		for _, m := range []string{http.MethodGet, http.MethodPatch, http.MethodDelete} {
+			status, resp := s.do(t, m, "/sessions/nobody", `{"nickname":"x"}`, nil)
+			assert.Equal(t, http.StatusNotFound, status, m)
+			assert.Contains(t, resp, `no running session is named "nobody"`)
+		}
+		status, _ := s.do(t, http.MethodPut, "/sessions", "", nil)
+		assert.Equal(t, http.StatusMethodNotAllowed, status)
+		status, _ = s.do(t, http.MethodPost, "/sessions/x", "", nil)
+		assert.Equal(t, http.StatusMethodNotAllowed, status)
+	})
+
+	t.Run("REST routes take the run token, never a session token", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		c := s.create(t, "")
+		for _, r := range []struct{ method, path, body string }{
+			{http.MethodGet, "/sessions", ""},
+			{http.MethodPost, "/sessions", "{}"},
+			{http.MethodPatch, "/sessions/" + c.ID, `{"nickname":"x"}`},
+			{http.MethodDelete, "/sessions/" + c.ID, ""},
+			{http.MethodGet, "/settings", ""},
+		} {
+			status, _ := s.doWithToken(t, r.method, r.path, r.body, c.Token, nil)
+			assert.Equal(t, http.StatusForbidden, status, "%s %s", r.method, r.path)
+		}
+		assert.Len(t, s.list(t), 1)
+	})
+
+	t.Run("DELETE kills a kill-only session by signalling its pid", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		pid, done := childProcess(t)
+		check := hostWhileRunning(done)
+		sess := newUnreachableSession("0badc0de", pid, syscall.SIGKILL, check, 10*time.Millisecond)
+		require.NoError(t, s.ts.Sessions.adopt(sess, SessionInfo{
+			ID: "0badc0de", Mode: SessionPersistent, Nickname: "hung", PID: pid,
+			CreatedAt: time.Now(), State: SessionNotResp,
+		}, "hung-token"))
+
+		list := s.list(t)
+		require.Len(t, list, 1)
+		assert.Equal(t, SessionNotResp, list[0].State)
+
+		status, resp := s.do(t, http.MethodPatch, "/sessions/hung", `{"nickname":"x"}`, nil)
+		assert.Equal(t, http.StatusBadRequest, status, "it can't be renamed")
+		assert.Contains(t, resp, "can only be killed")
+		_, _, wsResp, err := dialWS(t, s.wsURL(url.Values{"session": {"hung"}, "token": {"hung-token"}}))
+		require.Error(t, err)
+		assert.Equal(t, http.StatusConflict, wsResp.StatusCode, "or attached")
+
+		status, _ = s.do(t, http.MethodDelete, "/sessions/hung", "", nil)
+		assert.Equal(t, http.StatusNoContent, status)
+		select {
+		case <-done:
+		case <-time.After(hostWait):
+			t.Fatal("the pid was not signalled")
+		}
+		waitRemoved(t, s.ts.Sessions, "0badc0de")
+	})
+
+	t.Run("DELETE ?wait=1 waits for the session to end and reports its exit code", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		c := s.create(t, "waiter")
+		status, resp := s.do(t, http.MethodDelete, "/sessions/waiter?wait=1", "", nil)
+		require.Equal(t, http.StatusOK, status, resp)
+		var ended SessionEnded
+		require.NoError(t, json.Unmarshal([]byte(resp), &ended))
+		assert.Equal(t, c.ID, ended.ID)
+		assert.Equal(t, "waiter", ended.Nickname)
+		assert.True(t, ended.Ended)
+		require.NotNil(t, ended.ExitCode)
+		assert.Equal(t, -1, *ended.ExitCode, "cat was killed by a signal")
+		_, _, ok := s.ts.Sessions.Get(c.ID)
+		assert.False(t, ok, "already removed when the answer comes")
+
+		status, resp = s.do(t, http.MethodDelete, "/sessions/waiter?wait=1", "", nil)
+		assert.Equal(t, http.StatusNotFound, status)
+		assert.Contains(t, resp, "no running session is named")
+	})
+
+	t.Run("DELETE ?wait=1 on a kill-only session reports an unknown exit code", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		pid, done := childProcess(t)
+		sess := newUnreachableSession("0badc0de", pid, syscall.SIGKILL, hostWhileRunning(done), 10*time.Millisecond)
+		require.NoError(t, s.ts.Sessions.adopt(sess, SessionInfo{
+			ID: "0badc0de", Mode: SessionPersistent, PID: pid, CreatedAt: time.Now(), State: SessionNotResp,
+		}, "hung-token"))
+		status, resp := s.do(t, http.MethodDelete, "/sessions/0badc0de?wait=1", "", nil)
+		require.Equal(t, http.StatusOK, status, resp)
+		assert.JSONEq(t, `{"id":"0badc0de","nickname":"","ended":true,"exitCode":null}`, resp)
+	})
+
+	t.Run("DELETE rejects a wait other than 1", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		c := s.create(t, "")
+		status, resp := s.do(t, http.MethodDelete, "/sessions/"+c.ID+"?wait=yes", "", nil)
+		assert.Equal(t, http.StatusBadRequest, status)
+		assert.Contains(t, resp, "wait must be")
+		assert.Len(t, s.list(t), 1, "nothing was killed")
+	})
+}
+
+// ---------------------------------------------------------------------------
+// /ws?session=
+// ---------------------------------------------------------------------------
+
+func TestTerminalHandlerAttach(t *testing.T) {
+	t.Run("attaches to a persistent session, detaches on close, and replays on re-attach", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		c := s.create(t, "work")
+		conn, ch, _, err := dialWS(t, s.wsURL(url.Values{"session": {"work"}, "token": {c.Token}, "cols": {"90"}, "rows": {"20"}}))
+		require.NoError(t, err)
+		tab := newTabReader(ch)
+		attached := tab.control("session", "attached")
+		require.NotNil(t, attached, "the attached message comes first")
+		assert.Equal(t, s.ts.Token, attached["runToken"], "the token exchange: the run token, for REST calls")
+		info := attached["session"].(map[string]any)
+		assert.Equal(t, c.ID, info["id"])
+		assert.Equal(t, true, info["attached"])
+		require.Eventually(t, func() bool {
+			_, i, _ := s.ts.Sessions.Get(c.ID)
+			return i.Cols == 90 && i.Rows == 20
+		}, hostWait, 10*time.Millisecond, "resized to the tab's size")
+
+		require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte("remember me\n")))
+		require.True(t, tab.waitOutput("remember me"))
+		require.NoError(t, conn.Close())
+		require.Eventually(t, func() bool { return sessionState(s.ts, c.ID) == SessionDetached }, hostWait, 10*time.Millisecond,
+			"closing the WebSocket detaches, it doesn't kill")
+
+		_, ch2, _, err := dialWS(t, s.wsURL(url.Values{"session": {c.ID}, "token": {c.Token}}))
+		require.NoError(t, err)
+		tab2 := newTabReader(ch2)
+		require.NotNil(t, tab2.control("session", "attached"))
+		assert.True(t, tab2.waitOutput("remember me"), "the replay")
+	})
+
+	t.Run("the replay is always the first binary message after attached, even empty", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		c := s.create(t, "") // cat prints nothing until it reads input
+		_, ch, _, err := dialWS(t, s.wsURL(url.Values{"session": {c.ID}, "token": {c.Token}}))
+		require.NoError(t, err)
+		var sawAttached bool
+		timeout := time.After(hostWait)
+		for {
+			select {
+			case m, ok := <-ch:
+				require.True(t, ok, "closed before the replay")
+				if m.text {
+					var msg map[string]any
+					require.NoError(t, json.Unmarshal(m.data, &msg))
+					if msg["type"] == "session" && msg["state"] == "attached" {
+						sawAttached = true
+					}
+					continue
+				}
+				require.True(t, sawAttached, "the replay comes after attached")
+				assert.Empty(t, m.data, "nothing to replay yet")
+				return
+			case <-timeout:
+				t.Fatal("no replay message")
+			}
+		}
+	})
+
+	t.Run("tells a re-attaching tab when the replay leaves the alternate screen on", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		c := s.create(t, "")
+		q := url.Values{"session": {c.ID}, "token": {c.Token}}
+		conn, ch, _, err := dialWS(t, s.wsURL(q))
+		require.NoError(t, err)
+		tab := newTabReader(ch)
+		attached := tab.control("session", "attached")
+		require.NotNil(t, attached)
+		assert.Nil(t, attached["altScreen"], "omitted while the normal screen is on")
+		// cat writes the sequence back, as a full-screen program would.
+		require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte("\x1b[?1049h\n")))
+		require.True(t, tab.waitOutput("\x1b[?1049h"))
+		require.NoError(t, conn.Close())
+		require.Eventually(t, func() bool { return sessionState(s.ts, c.ID) == SessionDetached }, hostWait, 10*time.Millisecond)
+
+		_, ch2, _, err := dialWS(t, s.wsURL(q))
+		require.NoError(t, err)
+		attached = newTabReader(ch2).control("session", "attached")
+		require.NotNil(t, attached)
+		assert.Equal(t, true, attached["altScreen"])
+	})
+
+	t.Run("a second tab takes the session over and the first is told", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		c := s.create(t, "")
+		q := url.Values{"session": {c.ID}, "token": {c.Token}}
+		_, ch1, _, err := dialWS(t, s.wsURL(q))
+		require.NoError(t, err)
+		tab1 := newTabReader(ch1)
+		require.NotNil(t, tab1.control("session", "attached"))
+
+		conn2, ch2, _, err := dialWS(t, s.wsURL(q))
+		require.NoError(t, err)
+		tab2 := newTabReader(ch2)
+		require.NotNil(t, tab2.control("session", "attached"))
+
+		assert.NotNil(t, tab1.control("session", "taken-over"))
+		assert.True(t, tab1.waitClosed(), "the displaced tab's WebSocket closes")
+		_, _, ok := s.ts.Sessions.Get(c.ID)
+		require.True(t, ok, "a taken-over session keeps running")
+		assert.Equal(t, SessionAttached, sessionState(s.ts, c.ID), "the first tab's close doesn't detach the second")
+
+		require.NoError(t, conn2.WriteMessage(websocket.TextMessage, []byte("still here\n")))
+		assert.True(t, tab2.waitOutput("still here"))
+	})
+
+	t.Run("rejects an unknown session, a quick session, and a kill-only one before upgrading", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		_, _, resp, err := dialWS(t, s.wsURL(url.Values{"session": {"nobody"}, "token": {s.ts.Token}}))
+		require.Error(t, err)
+		assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+
+		_, ch, _, err := dialWS(t, s.wsURL(url.Values{"token": {s.ts.Token}}))
+		require.NoError(t, err)
+		quick := newTabReader(ch).control("session", "attached")
+		require.NotNil(t, quick)
+		assert.Nil(t, quick["runToken"], "a quick tab already has the run token")
+		quickID := quick["session"].(map[string]any)["id"].(string)
+		_, _, resp, err = dialWS(t, s.wsURL(url.Values{"session": {quickID}, "token": {s.ts.Token}}))
+		require.Error(t, err)
+		assert.Equal(t, http.StatusConflict, resp.StatusCode, "quick sessions belong to their tab")
+	})
+
+	t.Run("sends the shell's exit code", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		for _, persistent := range []bool{false, true} {
+			q := url.Values{"token": {s.ts.Token}}
+			if persistent {
+				q.Set("session", s.create(t, "").ID)
+			}
+			conn, ch, _, err := dialWS(t, s.wsURL(q))
+			require.NoError(t, err)
+			tab := newTabReader(ch)
+			require.NotNil(t, tab.control("session", "attached"))
+			require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte("\x04"))) // EOF: cat exits 0
+			exited := tab.control("session", "exited")
+			require.NotNil(t, exited, "persistent=%v", persistent)
+			assert.Equal(t, float64(0), exited["code"])
+			assert.True(t, tab.waitClosed())
+		}
+	})
+
+	t.Run("a persistent tab isn't told the host is lost when the server shuts down", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		c := s.create(t, "")
+		_, ch, _, err := dialWS(t, s.wsURL(url.Values{"session": {c.ID}, "token": {c.Token}}))
+		require.NoError(t, err)
+		tab := newTabReader(ch)
+		require.NotNil(t, tab.control("session", "attached"))
+		_, info, _ := s.ts.Sessions.Get(c.ID)
+		keepHostKillable(t, info.Socket)
+		s.ts.Sessions.Shutdown()
+		assert.True(t, tab.waitClosed())
+		assert.Nil(t, tab.control("session", "disconnected"), "the host is fine; the tab just reconnects")
+	})
+
+	t.Run("a persistent tab is told when the server loses the host", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		// Dialing the host again fails, and its pid is gone: the session ends.
+		s.ts.Sessions.opts.Dial = func(string) (*RemoteSession, HelloReplyMsg, error) {
+			return nil, HelloReplyMsg{}, errors.New("refused")
+		}
+		s.ts.Sessions.opts.HostProcess = func(int, string) hostProcessState { return hostProcessGone }
+		c := s.create(t, "")
+		_, ch, _, err := dialWS(t, s.wsURL(url.Values{"session": {c.ID}, "token": {c.Token}}))
+		require.NoError(t, err)
+		tab := newTabReader(ch)
+		require.NotNil(t, tab.control("session", "attached"))
+		sess, info, _ := s.ts.Sessions.Get(c.ID)
+		keepHostKillable(t, info.Socket)
+		require.NoError(t, sess.(*RemoteSession).conn.Close())
+		assert.NotNil(t, tab.control("session", "disconnected"))
+		assert.Nil(t, tab.control("session", "exited"))
+		waitRemoved(t, s.ts.Sessions, c.ID)
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Session tokens
+// ---------------------------------------------------------------------------
+
+func TestSessionTokens(t *testing.T) {
+	s := newSessionTestServer(t)
+	a := s.create(t, "a")
+	b := s.create(t, "b")
+
+	t.Run("/ accepts a session's token for that session only", func(t *testing.T) {
+		status, body := s.get(t, "/", url.Values{"session": {a.ID}, "token": {a.Token}})
+		assert.Equal(t, http.StatusOK, status)
+		assert.NotContains(t, body, s.ts.Token, "the page never carries the run token")
+		status, _ = s.get(t, "/", url.Values{"session": {"a"}, "token": {a.Token}})
+		assert.Equal(t, http.StatusOK, status, "naming it by nickname")
+
+		for name, q := range map[string]url.Values{
+			"another session":       {"session": {b.ID}, "token": {a.Token}},
+			"no session":            {"token": {a.Token}},
+			"unknown session":       {"session": {"nobody"}, "token": {a.Token}},
+			"a wrong token":         {"session": {a.ID}, "token": {a.Token + "x"}},
+			"an empty token":        {"session": {a.ID}, "token": {""}},
+			"no token at all":       {"session": {a.ID}},
+			"b's token by nickname": {"session": {"a"}, "token": {b.Token}},
+		} {
+			status, body := s.get(t, "/", q)
+			assert.Equal(t, http.StatusForbidden, status, name)
+			assert.NotContains(t, body, s.ts.Token, name)
+		}
+	})
+
+	t.Run("/ws accepts a session's token for that session only, and never leaks the run token", func(t *testing.T) {
+		for name, q := range map[string]url.Values{
+			"another session": {"session": {b.ID}, "token": {a.Token}},
+			"no session":      {"token": {a.Token}},
+			"a wrong token":   {"session": {a.ID}, "token": {"nope"}},
+			"unknown session": {"session": {"nobody"}, "token": {a.Token}},
+		} {
+			_, _, resp, err := dialWS(t, s.wsURL(q))
+			require.Error(t, err, name)
+			require.NotNil(t, resp, name)
+			assert.Equal(t, http.StatusForbidden, resp.StatusCode, name)
+			body, _ := io.ReadAll(resp.Body)
+			assert.NotContains(t, string(body), s.ts.Token, name)
+		}
+		assert.Equal(t, SessionDetached, sessionState(s.ts, a.ID))
+		assert.Equal(t, SessionDetached, sessionState(s.ts, b.ID))
+	})
+
+	t.Run("/background accepts a session token", func(t *testing.T) {
+		status, _ := s.get(t, "/background", url.Values{"token": {a.Token}})
+		assert.Equal(t, http.StatusNotFound, status, "past the token check: no image is configured")
+		status, _ = s.get(t, "/background", url.Values{"token": {"bogus"}})
+		assert.Equal(t, http.StatusForbidden, status)
+		status, _ = s.get(t, "/background", url.Values{})
+		assert.Equal(t, http.StatusForbidden, status)
+	})
+
+	t.Run("a killed session's token stops working", func(t *testing.T) {
+		c := s.create(t, "")
+		status, _ := s.do(t, http.MethodDelete, "/sessions/"+c.ID, "", nil)
+		require.Equal(t, http.StatusNoContent, status)
+		waitRemoved(t, s.ts.Sessions, c.ID)
+		status, _ = s.get(t, "/", url.Values{"session": {c.ID}, "token": {c.Token}})
+		assert.Equal(t, http.StatusForbidden, status)
+		status, _ = s.get(t, "/background", url.Values{"token": {c.Token}})
+		assert.Equal(t, http.StatusForbidden, status)
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Sessions broadcast
+// ---------------------------------------------------------------------------
+
+// sessionsIn returns the sessions of a { type: "sessions" } message.
+func sessionsIn(msg map[string]any) []map[string]any {
+	raw, _ := msg["sessions"].([]any)
+	out := make([]map[string]any, 0, len(raw))
+	for _, r := range raw {
+		if m, ok := r.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func TestSessionsBroadcast(t *testing.T) {
+	s := newSessionTestServer(t)
+	_, ch, _, err := dialWS(t, s.wsURL(url.Values{"token": {s.ts.Token}}))
+	require.NoError(t, err)
+	tab := newTabReader(ch)
+
+	// waitList waits for a sessions broadcast for which pred holds.
+	waitList := func(what string, pred func([]map[string]any) bool) {
+		t.Helper()
+		seen := 0
+		ok := tab.until(func() bool {
+			for ; seen < len(tab.controls); seen++ {
+				c := tab.controls[seen]
+				if c["type"] == "sessions" && pred(sessionsIn(c)) {
+					return true
+				}
+			}
+			return false
+		})
+		require.True(t, ok, "no sessions broadcast %s", what)
+	}
+	find := func(list []map[string]any, id string) map[string]any {
+		for _, m := range list {
+			if m["id"] == id {
+				return m
+			}
+		}
+		return nil
+	}
+
+	c := s.create(t, "shared")
+	waitList("with the new session", func(l []map[string]any) bool { return find(l, c.ID) != nil })
+
+	status, _ := s.do(t, http.MethodPatch, "/sessions/"+c.ID, `{"nickname":"renamed"}`, nil)
+	require.Equal(t, http.StatusOK, status)
+	waitList("with the rename", func(l []map[string]any) bool {
+		m := find(l, c.ID)
+		return m != nil && m["nickname"] == "renamed"
+	})
+
+	conn, ch2, _, err := dialWS(t, s.wsURL(url.Values{"session": {c.ID}, "token": {c.Token}}))
+	require.NoError(t, err)
+	require.NotNil(t, newTabReader(ch2).control("session", "attached"))
+	waitList("with the attach", func(l []map[string]any) bool {
+		m := find(l, c.ID)
+		return m != nil && m["attached"] == true && m["state"] == "attached"
+	})
+	require.NoError(t, conn.Close())
+	waitList("with the detach", func(l []map[string]any) bool {
+		m := find(l, c.ID)
+		return m != nil && m["attached"] == false && m["state"] == "detached"
+	})
+
+	status, _ = s.do(t, http.MethodDelete, "/sessions/"+c.ID, "", nil)
+	require.Equal(t, http.StatusNoContent, status)
+	waitList("without the killed session", func(l []map[string]any) bool { return find(l, c.ID) == nil })
+
+	for _, msg := range tab.controls {
+		if msg["type"] == "sessions" {
+			for _, m := range sessionsIn(msg) {
+				assert.NotContains(t, m, "token", "metadata only")
+			}
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Part 5 leftover: a persistent session whose connection drops
+// ---------------------------------------------------------------------------
+
+func TestSessionManagerConnectionDrop(t *testing.T) {
+	t.Run("reconnects to a host that is still running", func(t *testing.T) {
+		dir := shortTempDir(t)
+		m := newRegistryManager(t, dir, SessionManagerOptions{})
+		info, sess, err := m.Create(catSession(SessionPersistent, "kept"))
+		require.NoError(t, err)
+		token, _ := m.SessionToken(info.ID)
+
+		logged := captureLog(func() {
+			require.NoError(t, sess.(*RemoteSession).conn.Close())
+			require.Eventually(t, func() bool {
+				cur, _, ok := m.Get(info.ID)
+				return ok && cur != sess
+			}, hostWait, 10*time.Millisecond, "the session is back in the list")
+		})
+		assert.Contains(t, logged, "reconnected to its host")
+		assert.True(t, recordExists(dir, info.ID))
+		_, got, _ := m.Get(info.ID)
+		assert.Equal(t, "kept", got.Nickname)
+		assert.Equal(t, SessionDetached, got.State)
+		assert.True(t, m.ValidSessionToken(info.ID, token), "it keeps its token")
+
+		var out collector
+		_, err = m.Attach(info.ID, "c", &out, nil)
+		require.NoError(t, err)
+		cur, _, _ := m.Get(info.ID)
+		_, err = cur.Write([]byte("again\n"))
+		require.NoError(t, err)
+		require.Eventually(t, func() bool { return strings.Contains(out.String(), "again") }, hostWait, 5*time.Millisecond)
+	})
+
+	t.Run("lists a host that is alive but doesn't answer as not responding", func(t *testing.T) {
+		dir := shortTempDir(t)
+		alive := make(chan struct{})
+		m := newRegistryManager(t, dir, SessionManagerOptions{
+			Dial: func(string) (*RemoteSession, HelloReplyMsg, error) {
+				return nil, HelloReplyMsg{}, errors.New("no answer")
+			},
+			HostProcess: hostWhileRunning(alive),
+		})
+		info, sess, err := m.Create(catSession(SessionPersistent, "hung"))
+		require.NoError(t, err)
+		t.Cleanup(func() { killHostAt(info.Socket) })
+
+		require.NoError(t, sess.(*RemoteSession).conn.Close())
+		require.Eventually(t, func() bool {
+			_, got, ok := m.Get(info.ID)
+			return ok && got.State == SessionNotResp
+		}, hostWait, 10*time.Millisecond, "it stays listed, kill only")
+		assert.True(t, recordExists(dir, info.ID))
+
+		// The in-process host's pid is this test's: let it go rather than
+		// signalling it.
+		close(alive)
+		waitRemoved(t, m, info.ID)
+	})
+
+	t.Run("a host that is gone ends the session", func(t *testing.T) {
+		dir := shortTempDir(t)
+		m := newRegistryManager(t, dir, SessionManagerOptions{
+			Dial: func(string) (*RemoteSession, HelloReplyMsg, error) {
+				return nil, HelloReplyMsg{}, errors.New("refused")
+			},
+			HostProcess: func(int, string) hostProcessState { return hostProcessGone },
+		})
+		info, sess, err := m.Create(catSession(SessionPersistent, ""))
+		require.NoError(t, err)
+		keepHostKillable(t, info.Socket)
+		logged := captureLog(func() {
+			require.NoError(t, sess.(*RemoteSession).conn.Close())
+			waitRecordGone(t, dir, info.ID)
+		})
+		assert.Contains(t, logged, "ended with exit code unknown")
+		_, _, ok := m.Get(info.ID)
+		assert.False(t, ok)
+	})
+}
+
+// ---------------------------------------------------------------------------
+// default-session
+// ---------------------------------------------------------------------------
+
+func TestTerminalHandlerDefaultSession(t *testing.T) {
+	t.Run("quick: a /ws with no session opens a quick session, with no session token", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		s.ts.Client.DefaultSession = SESSION_MODE_QUICK
+		_, ch, _, err := dialWS(t, s.wsURL(url.Values{"token": {s.ts.Token}}))
+		require.NoError(t, err)
+		attached := newTabReader(ch).control("session", "attached")
+		require.NotNil(t, attached)
+		assert.Equal(t, "quick", attached["session"].(map[string]any)["mode"])
+		assert.Nil(t, attached["sessionToken"])
+		assert.Nil(t, attached["runToken"])
+	})
+
+	t.Run("persistent: a /ws with no session creates a persistent one at the tab's size, which outlives the tab", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		s.ts.Client.DefaultSession = SESSION_MODE_PERSISTENT
+		conn, ch, _, err := dialWS(t, s.wsURL(url.Values{"token": {s.ts.Token}, "cols": {"101"}, "rows": {"33"}}))
+		require.NoError(t, err)
+		attached := newTabReader(ch).control("session", "attached")
+		require.NotNil(t, attached)
+		info := attached["session"].(map[string]any)
+		assert.Equal(t, "persistent", info["mode"])
+		assert.Equal(t, s.ts.Token, attached["runToken"])
+		id := info["id"].(string)
+		token, ok := s.ts.Sessions.SessionToken(id)
+		require.True(t, ok)
+		assert.Equal(t, token, attached["sessionToken"], "the tab gets the session's own token for its URL")
+
+		list := s.list(t)
+		require.Len(t, list, 1)
+		assert.Equal(t, id, list[0].ID)
+		assert.Equal(t, uint16(101), list[0].Cols)
+		assert.Equal(t, uint16(33), list[0].Rows)
+
+		require.NoError(t, conn.Close())
+		require.Eventually(t, func() bool { return sessionState(s.ts, id) == SessionDetached }, hostWait, 10*time.Millisecond,
+			"closing the tab only detaches it")
+
+		// Re-attaching, as the tab's rewritten URL does, gives no session token.
+		conn2, ch2, _, err := dialWS(t, s.wsURL(url.Values{"session": {id}, "token": {token}}))
+		require.NoError(t, err)
+		again := newTabReader(ch2).control("session", "attached")
+		require.NotNil(t, again)
+		assert.Nil(t, again["sessionToken"])
+		require.NoError(t, conn2.Close())
+		require.Eventually(t, func() bool { return sessionState(s.ts, id) == SessionDetached }, hostWait, 10*time.Millisecond)
+
+		// Attaching with the run token (the session manager's Attach) gets it,
+		// so that tab can replace the run token in its URL too.
+		_, ch3, _, err := dialWS(t, s.wsURL(url.Values{"session": {id}, "token": {s.ts.Token}}))
+		require.NoError(t, err)
+		byRun := newTabReader(ch3).control("session", "attached")
+		require.NotNil(t, byRun)
+		assert.Equal(t, token, byRun["sessionToken"])
+		assert.Equal(t, s.ts.Token, byRun["runToken"])
+	})
+
+	t.Run("mode=quick opens a quick session even when the setting says persistent", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		s.ts.Client.DefaultSession = SESSION_MODE_PERSISTENT
+		conn, ch, _, err := dialWS(t, s.wsURL(url.Values{"token": {s.ts.Token}, "mode": {"quick"}}))
+		require.NoError(t, err)
+		attached := newTabReader(ch).control("session", "attached")
+		require.NotNil(t, attached)
+		info := attached["session"].(map[string]any)
+		assert.Equal(t, "quick", info["mode"])
+		assert.Nil(t, attached["sessionToken"])
+		assert.Nil(t, attached["runToken"])
+
+		id := info["id"].(string)
+		require.NoError(t, conn.Close())
+		require.Eventually(t, func() bool {
+			_, _, ok := s.ts.Sessions.Get(id)
+			return !ok
+		}, hostWait, 10*time.Millisecond, "closing the tab ends a quick session")
+	})
+
+	t.Run("any other mode is a 400 with a reason, before the upgrade", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		for _, mode := range []string{"persistent", "forever"} {
+			_, _, resp, err := dialWS(t, s.wsURL(url.Values{"token": {s.ts.Token}, "mode": {mode}}))
+			require.Error(t, err)
+			require.NotNil(t, resp)
+			assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			body, _ := io.ReadAll(resp.Body)
+			assert.Contains(t, string(body), `mode must be "quick"`)
+		}
+		assert.Empty(t, s.list(t), "no session was started")
+	})
+
+	t.Run("a change to the setting never converts an open session", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		s.ts.Client.DefaultSession = SESSION_MODE_QUICK
+		_, ch, _, err := dialWS(t, s.wsURL(url.Values{"token": {s.ts.Token}}))
+		require.NoError(t, err)
+		attached := newTabReader(ch).control("session", "attached")
+		require.NotNil(t, attached)
+		id := attached["session"].(map[string]any)["id"].(string)
+
+		s.ts.StateMu.Lock()
+		s.ts.Client.DefaultSession = SESSION_MODE_PERSISTENT
+		s.ts.StateMu.Unlock()
+		_, info, ok := s.ts.Sessions.Get(id)
+		require.True(t, ok)
+		assert.Equal(t, SessionQuick, info.Mode)
+	})
+}

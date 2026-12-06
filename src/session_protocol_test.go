@@ -144,6 +144,23 @@ func TestSessionProtocolSendRejectsOversizedPayload(t *testing.T) {
 	}
 }
 
+func TestSessionProtocolSendRejectsOversizedReplay(t *testing.T) {
+	var buf bytes.Buffer
+	enc := NewSessionEncoder(&buf)
+	// The flags byte counts toward the payload, so a replay of
+	// MaxFramePayload bytes is one too many.
+	err := enc.Send(AttachedMsg{Replay: make([]byte, MaxFramePayload)})
+	if !errors.Is(err, ErrFrameTooLarge) {
+		t.Fatalf("Send: got %v, want ErrFrameTooLarge", err)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("wrote %d bytes for a rejected frame", buf.Len())
+	}
+	if err := enc.Send(AttachedMsg{Replay: make([]byte, MaxFramePayload-1)}); err != nil {
+		t.Fatalf("Send max replay: %v", err)
+	}
+}
+
 func TestSessionProtocolRejectsOversizedLengthWithoutAllocating(t *testing.T) {
 	_, _, w, r := pipeCodec(t)
 	dec := NewSessionDecoder(r)

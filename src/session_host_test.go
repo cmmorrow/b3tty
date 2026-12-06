@@ -18,11 +18,22 @@ import (
 // TestMain), for the one test that runs a real host process.
 const testSessionHostEnv = "B3TTY_TEST_SESSION_HOST"
 
+// testSocketDir holds the sockets of hosts that tests start without a
+// *testing.T at hand (newTestTerminalServer's).
+var testSocketDir string
+
 func TestMain(m *testing.M) {
 	if os.Getenv(testSessionHostEnv) == "1" {
 		os.Exit(RunSessionHostProcess())
 	}
-	os.Exit(m.Run())
+	dir, err := os.MkdirTemp("", "b3s")
+	if err != nil {
+		panic(err)
+	}
+	testSocketDir = dir
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
 }
 
 const hostWait = 5 * time.Second
@@ -532,21 +543,22 @@ func TestEnsurePrivateDir(t *testing.T) {
 	assert.ErrorContains(t, ensurePrivateDir(link), "not a directory", "a symlink is refused")
 }
 
-// TestSessionHostProcess runs a real host process: the test binary, which
-// TestMain turns into one.
-func TestSessionHostProcess(t *testing.T) {
-	socket := filepath.Join(shortTempDir(t), "c0ffee00.sock")
+// spawnTestHostProcess starts a real persistent host process running shell
+// (the test binary, which TestMain turns into one) and kills it when the
+// test ends.
+func spawnTestHostProcess(t *testing.T, id, shell string) *SpawnedHost {
+	t.Helper()
 	exe, err := os.Executable()
 	require.NoError(t, err)
 	host, err := SpawnSessionHost(SessionHostSpec{
-		ID:          "c0ffee00",
+		ID:          id,
 		Mode:        SessionPersistent,
 		Nickname:    "integration",
 		ProfileName: "default",
-		Profile:     Profile{Shell: "/bin/sh"},
+		Profile:     Profile{Shell: shell},
 		Cols:        80,
 		Rows:        24,
-		Socket:      socket,
+		Socket:      filepath.Join(shortTempDir(t), id+".sock"),
 	}, SessionHostSpawnOptions{
 		Executable: exe,
 		Env:        append(os.Environ(), testSessionHostEnv+"=1"),
@@ -559,6 +571,13 @@ func TestSessionHostProcess(t *testing.T) {
 		}
 		<-host.Exited
 	})
+	return host
+}
+
+// TestSessionHostProcess runs a real host process.
+func TestSessionHostProcess(t *testing.T) {
+	host := spawnTestHostProcess(t, "c0ffee00", "/bin/sh")
+	socket := host.Socket
 	assert.Equal(t, "c0ffee00", host.Hello.ID)
 	assert.Equal(t, host.PID, host.Hello.PID)
 	assert.Equal(t, SessionPersistent, host.Hello.Mode)
@@ -577,6 +596,15 @@ func TestSessionHostProcess(t *testing.T) {
 	case <-time.After(hostWait):
 		t.Fatal("host process did not exit")
 	}
-	_, err = os.Stat(socket)
+	_, err := os.Stat(socket)
 	assert.True(t, errors.Is(err, os.ErrNotExist), "socket removed")
+}
+
+// The host doesn't ignore SIGHUP but catches it, since an ignored signal
+// would stay ignored in the shell: a shell that ignores SIGHUP survives the
+// hangup that ends it when its session is killed.
+func TestSessionHostProcessShellGetsDefaultSIGHUP(t *testing.T) {
+	host := spawnTestHostProcess(t, "c0ffee01", `kill -HUP $$; exit 7`)
+	c := newHostClient(t, host.Conn)
+	assert.Equal(t, -1, waitFor[ExitedMsg](t, c, 0).Code, "the shell is killed by SIGHUP, not exit 7")
 }

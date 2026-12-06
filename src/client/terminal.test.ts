@@ -8,7 +8,9 @@ import {
     buildTermOptions,
     buildWsUrl,
     handleSocketMessage,
-    handleSocketClose,
+    replayText,
+    gatedSocket,
+    ALT_SCREEN_ON,
     applyTerminalSettings,
     sendResizeMessage,
     initTerm,
@@ -43,6 +45,19 @@ import {
     handleProfileEdited,
     isCommandPaletteShortcut,
     buildPaletteCommands,
+    newTabSearch,
+    quickSessionUrl,
+    persistentSessionUrl,
+    attachSessionUrl,
+    profileLabel,
+    setTerminalActive,
+    HIDE_CURSOR,
+    SHOW_CURSOR,
+    prepareAttach,
+    newSessionRequest,
+    openSessionTab,
+    sessionErrorReason,
+    POPUP_BLOCKED_MESSAGE,
     loadRecentCommandIds,
     recordRecentCommandId,
     RECENT_COMMANDS_KEY,
@@ -492,6 +507,17 @@ describe("buildWsUrl", () => {
         expect(url.toString()).toBe("ws://localhost:8080/ws?cols=0&rows=0");
     });
 
+    it("carries the page's mode=quick, so the tab opens a quick session", () => {
+        const url = buildWsUrl("ws", "localhost", 8080, 80, 24, "?mode=quick&token=abc");
+        expect(url.searchParams.get("mode")).toBe("quick");
+    });
+
+    it("drops the page's mode when attaching to a session", () => {
+        const url = buildWsUrl("ws", "localhost", 8080, 80, 24, "?mode=quick&token=abc", "s1");
+        expect(url.searchParams.get("mode")).toBeNull();
+        expect(url.searchParams.get("session")).toBe("s1");
+    });
+
     it("carries the page's token, which the server requires on /ws", () => {
         const url = buildWsUrl("ws", "localhost", 8080, 80, 24, "?token=abc123");
         expect(url.toString()).toBe("ws://localhost:8080/ws?cols=80&rows=24&token=abc123");
@@ -511,6 +537,16 @@ describe("buildWsUrl", () => {
     it("omits the token when the page has none (no-auth mode)", () => {
         const url = buildWsUrl("ws", "localhost", 8080, 80, 24, "?profile=work");
         expect(url.searchParams.has("token")).toBe(false);
+    });
+
+    it("attaches to a persistent session with its own token", () => {
+        const url = buildWsUrl("ws", "localhost", 8080, 80, 24, "?session=work&token=sess", "3f9a0c12");
+        expect(url.toString()).toBe("ws://localhost:8080/ws?cols=80&rows=24&token=sess&session=3f9a0c12");
+    });
+
+    it("names no session for a quick tab, even if the page does", () => {
+        const url = buildWsUrl("ws", "localhost", 8080, 80, 24, "?session=work&token=t");
+        expect(url.searchParams.has("session")).toBe(false);
     });
 });
 
@@ -692,6 +728,44 @@ describe("handleSocketMessage", () => {
         handleSocketMessage(event, decoder, term);
         expect(term.write).toHaveBeenCalledTimes(1);
         expect(term.write).toHaveBeenCalledWith(text);
+    });
+
+    it("routes the session control message to onSession", () => {
+        const onSession = mock((_msg: unknown) => {});
+        const onSettings = mock((_t: unknown) => {});
+        const payload = JSON.stringify({ type: "session", state: "exited", code: 2 });
+        handleSocketMessage({ data: payload }, decoder, term, undefined, onSettings, undefined, undefined, onSession);
+        expect(onSession).toHaveBeenCalledWith({ type: "session", state: "exited", code: 2 });
+        expect(onSettings).not.toHaveBeenCalled();
+        expect(term.write).not.toHaveBeenCalled();
+    });
+
+    it("routes the sessions broadcast to onSessions", () => {
+        const onSessions = mock((_s: unknown) => {});
+        const payload = JSON.stringify({ type: "sessions", sessions: [] });
+        handleSocketMessage(
+            { data: payload },
+            decoder,
+            term,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            onSessions
+        );
+        expect(onSessions).toHaveBeenCalledWith([]);
+    });
+
+    it("ignores a malformed session message", () => {
+        const onSession = mock((_msg: unknown) => {});
+        const payload = JSON.stringify({ type: "session", state: "exited" });
+        handleSocketMessage({ data: payload }, decoder, term, undefined, undefined, undefined, undefined, onSession);
+        expect(onSession).not.toHaveBeenCalled();
+    });
+
+    it("ignores JSON that isn't an object", () => {
+        expect(() => handleSocketMessage({ data: "null" }, decoder, term)).not.toThrow();
     });
 
     it("ignores text frames — they are control messages, not PTY output", () => {
@@ -1325,68 +1399,42 @@ describe("applyThemeBroadcast", () => {
 });
 
 // ---------------------------------------------------------------------------
-// handleSocketClose
+// gatedSocket
 // ---------------------------------------------------------------------------
 
-describe("handleSocketClose", () => {
-    it("always writes the [exited] message to the terminal", () => {
-        const term = makeMockTerm();
-        const alertFn = mock((_msg: string) => {});
-        handleSocketClose(term, alertFn);
-        expect(term.writeln).toHaveBeenCalledWith("[exited]");
+describe("gatedSocket", () => {
+    it("drops input while paused and passes it through otherwise", () => {
+        const sent: string[] = [];
+        const socket = { readyState: 1, send: (d: string) => sent.push(d) };
+        let paused = true;
+        const gated = gatedSocket(socket, () => paused);
+        gated.send("\x1b[?62;4;9;22c"); // xterm answering a replayed DA1 query
+        paused = false;
+        gated.send("ls\r");
+        expect(sent).toEqual(["ls\r"]);
     });
 
-    it("writes [exited] even when the close was clean", () => {
-        const term = makeMockTerm();
-        const alertFn = mock((_msg: string) => {});
-        handleSocketClose(term, alertFn, true);
-        expect(term.writeln).toHaveBeenCalledWith("[exited]");
+    it("reports the wrapped socket's state as it changes", () => {
+        const socket = { readyState: 0, send: () => {} };
+        const gated = gatedSocket(socket, () => false);
+        socket.readyState = 1;
+        expect(gated.readyState).toBe(1);
+    });
+});
+
+// ---------------------------------------------------------------------------
+// replayText
+// ---------------------------------------------------------------------------
+
+describe("replayText", () => {
+    it("writes the replay as is when it starts on the normal screen", () => {
+        expect(replayText("$ ls\r\n", false)).toBe("$ ls\r\n");
+        expect(replayText("$ vim\r\n\x1b[?1049h~", true)).toBe("$ vim\r\n\x1b[?1049h~");
     });
 
-    it("shows the dialog when wasClean is false (default)", () => {
-        const term = makeMockTerm();
-        const alertFn = mock((_msg: string) => {});
-        handleSocketClose(term, alertFn);
-        expect(alertFn).toHaveBeenCalledWith("Connection closed");
-    });
-
-    it("shows the dialog when wasClean is explicitly false", () => {
-        const term = makeMockTerm();
-        const alertFn = mock((_msg: string) => {});
-        handleSocketClose(term, alertFn, false);
-        expect(alertFn).toHaveBeenCalledWith("Connection closed");
-    });
-
-    it("suppresses the dialog when wasClean is true", () => {
-        const term = makeMockTerm();
-        const alertFn = mock((_msg: string) => {});
-        handleSocketClose(term, alertFn, true);
-        expect(alertFn).not.toHaveBeenCalled();
-    });
-
-    it("calls writeln exactly once regardless of wasClean", () => {
-        const term = makeMockTerm();
-        const alertFn = mock((_msg: string) => {});
-        handleSocketClose(term, alertFn, true);
-        expect(term.writeln).toHaveBeenCalledTimes(1);
-    });
-
-    it("does not log to the console when debug is false (default)", () => {
-        const term = makeMockTerm();
-        const alertFn = mock((_msg: string) => {});
-        const logSpy = spyOn(console, "log");
-        handleSocketClose(term, alertFn, true);
-        expect(logSpy).not.toHaveBeenCalled();
-        logSpy.mockRestore();
-    });
-
-    it("logs 'Socket closed' when debug is true", () => {
-        const term = makeMockTerm();
-        const alertFn = mock((_msg: string) => {});
-        const logSpy = spyOn(console, "log");
-        handleSocketClose(term, alertFn, true, true);
-        expect(logSpy).toHaveBeenCalledWith("Socket closed");
-        logSpy.mockRestore();
+    it("turns the alternate screen on first when the replay starts in it", () => {
+        expect(replayText("~\r\n~", true)).toBe(`${ALT_SCREEN_ON}~\r\n~`);
+        expect(replayText("~\x1b[?1049l$ ", false)).toBe(`${ALT_SCREEN_ON}~\x1b[?1049l$ `);
     });
 });
 
@@ -2088,6 +2136,7 @@ describe("applyTerminalSettings", () => {
                 columns: 100,
                 ligatures: true,
                 translucentShades: false,
+                defaultSession: "quick" as const,
             },
             term,
             config
@@ -2132,6 +2181,7 @@ describe("applyTerminalSettings", () => {
                 columns: 100,
                 ligatures: true,
                 translucentShades: false,
+                defaultSession: "quick" as const,
             },
             term,
             config
@@ -2224,12 +2274,12 @@ describe("applyThemeStyles", () => {
         expect(elements["profile"]!.style["background"]).toBe("#14181d");
     });
 
-    it("does not set profile label colors when the profile element is empty", () => {
+    it("sets profile label colors even when the label is empty, since the session fills it in later", () => {
         const { doc, elements } = makeDomStub();
         elements["profile"]!.textContent = "";
         (globalThis as Record<string, unknown>)["document"] = doc;
         applyThemeStyles({ foreground: "#ffffff", background: "#14181d" }, false);
-        expect(elements["profile"]!.style["color"]).toBeUndefined();
+        expect(elements["profile"]!.style["color"]).toBe("#ffffff");
     });
 
     it("clears profile label background when hasBackgroundImage is true", () => {
@@ -3190,6 +3240,8 @@ describe("buildPaletteCommands", () => {
             openAbout: mock(() => {}),
             activateTheme: mock((_name: string) => {}),
             openProfile: mock((_name: string) => {}),
+            newPersistentSession: mock(() => {}),
+            newQuickSession: mock(() => {}),
         } satisfies PaletteActions;
     }
 
@@ -3205,6 +3257,8 @@ describe("buildPaletteCommands", () => {
             "open:profile-editor",
             "open:settings",
             "open:about",
+            "session:new-persistent",
+            "session:new-quick",
         ]);
     });
 
@@ -3220,7 +3274,31 @@ describe("buildPaletteCommands", () => {
             "edit:profile",
             "b3tty:settings",
             "b3tty:about",
+            "new:persistent-session",
+            "new:quick-session",
         ]);
+    });
+
+    it("lists the Sessions commands in their own group, and runs their actions", () => {
+        const actions = makeActions();
+        const sessions = buildPaletteCommands({}, actions).filter((c) => c.group === "Sessions");
+        expect(sessions.map((c) => c.id)).toEqual(["session:new-persistent", "session:new-quick"]);
+        sessions[0]!.run();
+        sessions[1]!.run();
+        expect(actions.newPersistentSession).toHaveBeenCalledTimes(1);
+        expect(actions.newQuickSession).toHaveBeenCalledTimes(1);
+    });
+
+    it("lists attach:session only when there is a session manager to open", () => {
+        const openSessionManager = mock(() => {});
+        const commands = buildPaletteCommands({}, { ...makeActions(), openSessionManager });
+        const attach = commands.find((c) => c.id === "open:session-manager");
+        expect(attach?.label).toBe("attach:session");
+        expect(attach?.group).toBe("Sessions");
+        attach!.run();
+        expect(openSessionManager).toHaveBeenCalledTimes(1);
+        const without = buildPaletteCommands({}, { ...makeActions(), openSessionManager: undefined });
+        expect(without.some((c) => c.id === "open:session-manager")).toBe(false);
     });
 
     it("runs the matching action for each menu command", () => {
@@ -3266,6 +3344,219 @@ describe("buildPaletteCommands", () => {
         expect(profiles.map((c) => [c.id, c.label, c.group])).toEqual([["profile:work", "profile:work", "Profiles"]]);
         profiles[0]!.run();
         expect(actions.openProfile).toHaveBeenCalledWith("work");
+    });
+});
+
+// ---------------------------------------------------------------------------
+// New-session tabs
+// ---------------------------------------------------------------------------
+
+describe("newTabSearch", () => {
+    it("swaps a persistent tab's session and session token for the run token", () => {
+        expect(newTabSearch("?session=s1&token=sess-tok&profile=work", "run-tok")).toBe("?profile=work&token=run-tok");
+    });
+
+    it("drops the page's mode, and applies set", () => {
+        expect(newTabSearch("?mode=quick&token=run-tok", "run-tok", { profile: "work" })).toBe(
+            "?token=run-tok&profile=work"
+        );
+    });
+
+    it("carries no token in no-auth mode", () => {
+        expect(newTabSearch("?session=s1", null)).toBe("");
+    });
+});
+
+describe("quickSessionUrl", () => {
+    it("opens / with mode=quick and the run token, never the page's session", () => {
+        expect(quickSessionUrl("?session=s1&token=sess-tok", "run-tok")).toBe("/?token=run-tok&mode=quick");
+    });
+
+    it("keeps the page's profile", () => {
+        expect(quickSessionUrl("?token=run-tok&profile=work", "run-tok")).toBe(
+            "/?profile=work&token=run-tok&mode=quick"
+        );
+    });
+
+    it("works in no-auth mode", () => {
+        expect(quickSessionUrl("", null)).toBe("/?mode=quick");
+    });
+});
+
+describe("persistentSessionUrl", () => {
+    it("names the session and carries its own token", () => {
+        expect(persistentSessionUrl("abc123", "sess-tok")).toBe("/?session=abc123&token=sess-tok");
+    });
+
+    it("carries no token in no-auth mode", () => {
+        expect(persistentSessionUrl("abc123", "")).toBe("/?session=abc123");
+    });
+});
+
+describe("profileLabel", () => {
+    it("labels a named profile and hides the default one", () => {
+        expect(profileLabel("work")).toBe("Profile: work");
+        expect(profileLabel("default")).toBe("");
+        expect(profileLabel("")).toBe("");
+    });
+});
+
+describe("setTerminalActive", () => {
+    const fake = () => {
+        const writes: string[] = [];
+        let blurred = 0;
+        const term = {
+            options: {} as ITerminalOptions,
+            write: (d: string) => void writes.push(d),
+            blur: () => void blurred++,
+        };
+        return { term, writes, blurred: () => blurred };
+    };
+
+    it("inactive: disables input, hides the cursor and blurs", () => {
+        const f = fake();
+        setTerminalActive(f.term, false);
+        expect(f.term.options.disableStdin).toBe(true);
+        expect(f.term.options.cursorInactiveStyle).toBe("none");
+        expect(f.writes).toEqual([HIDE_CURSOR]);
+        expect(f.blurred()).toBe(1);
+    });
+
+    it("active: enables input and shows the cursor again, which term.reset() wouldn't", () => {
+        const f = fake();
+        setTerminalActive(f.term, true);
+        expect(f.term.options.disableStdin).toBe(false);
+        expect(f.term.options.cursorInactiveStyle).toBe("outline");
+        expect(f.writes).toEqual([SHOW_CURSOR]);
+        expect(f.blurred()).toBe(0);
+    });
+});
+
+describe("attachSessionUrl", () => {
+    it("names the session and carries the run token, and nothing from the page", () => {
+        expect(attachSessionUrl("abc123", "run-tok")).toBe("/?session=abc123&token=run-tok");
+    });
+
+    it("carries no token in no-auth mode", () => {
+        expect(attachSessionUrl("abc123", null)).toBe("/?session=abc123");
+    });
+});
+
+describe("prepareAttach", () => {
+    const base = {
+        nickname: "",
+        profile: "default",
+        attached: false,
+        createdAt: "2026-11-28T09:15:00Z",
+        cols: 80,
+        rows: 24,
+    };
+    const list = async () => [
+        { ...base, id: "aaaa0001", mode: "persistent" as const, state: "attached" as const, attached: true },
+        { ...base, id: "aaaa0002", mode: "quick" as const, state: "attached" as const },
+        { ...base, id: "aaaa0003", mode: "persistent" as const, state: "not-responding" as const },
+    ];
+
+    it("returns the session's URL when it can still be attached, even when attached elsewhere", async () => {
+        expect(await prepareAttach("aaaa0001", list, "run")).toBe("/?session=aaaa0001&token=run");
+    });
+
+    it("says why it can't", async () => {
+        await expect(prepareAttach("ffffffff", list, "run")).rejects.toThrow("the session has ended");
+        await expect(prepareAttach("aaaa0002", list, "run")).rejects.toThrow("quick session");
+        await expect(prepareAttach("aaaa0003", list, "run")).rejects.toThrow("can only be ended");
+    });
+
+    it("passes a failed list through", async () => {
+        const down = () => Promise.reject(new TypeError("Failed to fetch"));
+        await expect(prepareAttach("aaaa0001", down, "run")).rejects.toBeInstanceOf(TypeError);
+    });
+});
+
+describe("newSessionRequest", () => {
+    it("sends the tab's size", () => {
+        expect(newSessionRequest("?token=t", 120, 40)).toEqual({ cols: 120, rows: 40 });
+    });
+
+    it("sends the page's profile when it names one", () => {
+        expect(newSessionRequest("?token=t&profile=work", 80, 24)).toEqual({ cols: 80, rows: 24, profile: "work" });
+    });
+});
+
+describe("sessionErrorReason", () => {
+    it("says the server isn't reachable when fetch got no answer", () => {
+        expect(sessionErrorReason(new TypeError("Failed to fetch"))).toBe("the b3tty server isn't reachable");
+    });
+
+    it("passes the server's reason through", () => {
+        expect(sessionErrorReason(new Error("nickname must be at most 64 characters"))).toBe(
+            "nickname must be at most 64 characters"
+        );
+    });
+});
+
+describe("openSessionTab", () => {
+    function fakeTab() {
+        return { opener: {} as unknown, location: { href: "" }, close: mock(() => {}) };
+    }
+
+    it("opens the tab before running prepare, then points it at the URL", async () => {
+        const tab = fakeTab();
+        const order: string[] = [];
+        const onError = mock((_m: string) => {});
+        const done = openSessionTab(
+            () => {
+                order.push("open");
+                return tab;
+            },
+            async () => {
+                order.push("prepare");
+                return "/?mode=quick&token=t";
+            },
+            "open a quick session",
+            onError
+        );
+        expect(order).toEqual(["open", "prepare"]);
+        await done;
+        expect(tab.location.href).toBe("/?mode=quick&token=t");
+        expect(tab.opener).toBeNull();
+        expect(tab.close).not.toHaveBeenCalled();
+        expect(onError).not.toHaveBeenCalled();
+    });
+
+    it("closes the tab and reports when the server is down", async () => {
+        const tab = fakeTab();
+        const onError = mock((_m: string) => {});
+        await openSessionTab(
+            () => tab,
+            () => Promise.reject(new TypeError("Failed to fetch")),
+            "open a quick session",
+            onError
+        );
+        expect(tab.close).toHaveBeenCalledTimes(1);
+        expect(tab.location.href).toBe("");
+        expect(onError).toHaveBeenCalledWith("Couldn't open a quick session: the b3tty server isn't reachable");
+    });
+
+    it("closes the tab and shows the server's reason when it refuses", async () => {
+        const tab = fakeTab();
+        const onError = mock((_m: string) => {});
+        await openSessionTab(
+            () => tab,
+            () => Promise.reject(new Error('no profile is named "x"')),
+            "start a persistent session",
+            onError
+        );
+        expect(tab.close).toHaveBeenCalledTimes(1);
+        expect(onError).toHaveBeenCalledWith('Couldn\'t start a persistent session: no profile is named "x"');
+    });
+
+    it("reports a blocked tab without running prepare", async () => {
+        const prepare = mock(async () => "/");
+        const onError = mock((_m: string) => {});
+        await openSessionTab(() => null, prepare, "open a quick session", onError);
+        expect(prepare).not.toHaveBeenCalled();
+        expect(onError).toHaveBeenCalledWith(POPUP_BLOCKED_MESSAGE);
     });
 });
 
@@ -3389,6 +3680,7 @@ describe("ligatures", () => {
                 columns: 80,
                 ligatures: true,
                 translucentShades: false,
+                defaultSession: "quick" as const,
             },
             term,
             config
@@ -3411,6 +3703,7 @@ describe("ligatures", () => {
             columns: 80,
             ligatures: false,
             translucentShades: true,
+            defaultSession: "quick" as const,
         };
         applyTerminalSettings(settings, term, config, shades);
         expect(shades.setEnabled).toHaveBeenLastCalledWith(true);

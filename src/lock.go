@@ -76,3 +76,10 @@ func RemoveLockFile() error {
 	}
 	return nil
 }
+
+// ServerAlive reports whether the process that wrote the lock file is
+// still running. A lock file whose process is gone was left by a server
+// that crashed or was killed.
+func (lf *LockFile) ServerAlive() bool {
+	return processAlive(lf.PID)
+}

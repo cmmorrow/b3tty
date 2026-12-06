@@ -224,6 +224,8 @@ export interface TerminalClient {
     columns: number;
     ligatures: boolean;
     translucentShades: boolean;
+    /** The kind of session a tab opens when its URL names none. */
+    defaultSession: SessionMode;
 }
 
 export interface SettingsConfig {
@@ -257,4 +259,137 @@ export interface PaletteCommand {
     id: string;
     label: string;
     group: string;
+}
+
+/** How long a session lives: a quick one ends with its tab, a persistent one outlives it. */
+export type SessionMode = "quick" | "persistent";
+
+/**
+ * A session's state in the session list. not-responding and needs-old-version
+ * sessions can only be killed.
+ */
+export type SessionState = "attached" | "detached" | "not-responding" | "needs-old-version";
+
+const SESSION_MODES: readonly string[] = ["quick", "persistent"];
+const SESSION_STATES: readonly string[] = ["attached", "detached", "not-responding", "needs-old-version"];
+
+/** A live session, as GET /sessions and the sessions broadcast describe it. */
+export interface SessionInfo {
+    id: string;
+    /** "" when the session has no nickname. */
+    nickname: string;
+    mode: SessionMode;
+    profile: string;
+    state: SessionState;
+    /** Whether a tab is attached. */
+    attached: boolean;
+    /** RFC 3339. */
+    createdAt: string;
+    cols: number;
+    rows: number;
+}
+
+/** POST /sessions's response: the new session and its own token, for its URL. */
+export interface CreatedSession extends SessionInfo {
+    token: string;
+}
+
+/** POST /sessions's body. mode defaults to persistent, the only kind the API creates. */
+export interface CreateSessionRequest {
+    mode?: SessionMode;
+    nickname?: string;
+    profile?: string;
+    cols?: number;
+    rows?: number;
+}
+
+/** Runtime type guard for SessionInfo. */
+export function isSessionInfo(val: unknown): val is SessionInfo {
+    if (typeof val !== "object" || val === null) return false;
+    const r = val as Record<string, unknown>;
+    return (
+        typeof r["id"] === "string" &&
+        typeof r["nickname"] === "string" &&
+        typeof r["mode"] === "string" &&
+        SESSION_MODES.includes(r["mode"]) &&
+        typeof r["profile"] === "string" &&
+        typeof r["state"] === "string" &&
+        SESSION_STATES.includes(r["state"]) &&
+        typeof r["attached"] === "boolean" &&
+        typeof r["createdAt"] === "string" &&
+        typeof r["cols"] === "number" &&
+        typeof r["rows"] === "number"
+    );
+}
+
+/** Runtime type guard for a GET /sessions response. */
+export function isSessionList(val: unknown): val is SessionInfo[] {
+    return Array.isArray(val) && val.every(isSessionInfo);
+}
+
+/** Runtime type guard for CreatedSession. */
+export function isCreatedSession(val: unknown): val is CreatedSession {
+    return isSessionInfo(val) && typeof (val as unknown as Record<string, unknown>)["token"] === "string";
+}
+
+/** The { type: "sessions" } broadcast, sent to every tab whenever the session list changes. */
+export interface SessionsBroadcast {
+    type: "sessions";
+    sessions: SessionInfo[];
+}
+
+/**
+ * The { type: "session" } control message about the tab's own session:
+ * - attached: sent before the replay. runToken (persistent sessions) is the current
+ *   run token, for REST calls from a tab opened with only its session's token.
+ *   altScreen is true when the replay leaves the alternate screen on.
+ * - taken-over: another tab attached; the WebSocket closes next. Don't reconnect.
+ * - exited: the shell ended with code (-1 for a signal).
+ * - disconnected: the server lost the session's host; it may still be running.
+ */
+export type SessionControl =
+    | {
+          type: "session";
+          state: "attached";
+          session?: SessionInfo;
+          runToken?: string;
+          /**
+           * The persistent session's own token, when this tab authenticated with the
+           * run token (opened from the session manager, or default-session created it).
+           */
+          sessionToken?: string;
+          altScreen?: boolean;
+      }
+    | { type: "session"; state: "taken-over" }
+    | { type: "session"; state: "exited"; code: number }
+    | { type: "session"; state: "disconnected" };
+
+/** Runtime type guard for SessionsBroadcast. */
+export function isSessionsBroadcast(val: unknown): val is SessionsBroadcast {
+    if (typeof val !== "object" || val === null) return false;
+    const r = val as Record<string, unknown>;
+    return r["type"] === "sessions" && isSessionList(r["sessions"]);
+}
+
+/** Runtime type guard for SessionControl. */
+export function isSessionControl(val: unknown): val is SessionControl {
+    if (typeof val !== "object" || val === null) return false;
+    const r = val as Record<string, unknown>;
+    if (r["type"] !== "session") return false;
+    switch (r["state"]) {
+        case "attached":
+            return (
+                (r["session"] === undefined || isSessionInfo(r["session"])) &&
+                (r["runToken"] === undefined || typeof r["runToken"] === "string") &&
+                (r["sessionToken"] === undefined || typeof r["sessionToken"] === "string") &&
+                (r["altScreen"] === undefined || typeof r["altScreen"] === "boolean")
+            );
+        case "taken-over":
+        case "disconnected":
+            return true;
+        case "exited":
+            return typeof r["code"] === "number";
+        default:
+            return false;
+    }
 }

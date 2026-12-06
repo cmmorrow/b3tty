@@ -18,6 +18,13 @@ const DEFAULT_LIGATURES = false
 // DEFAULT_TRANSLUCENT_SHADES leaves the shade characters ░▒▓ to the font
 // (usually dithered) until the user turns on terminal.translucent-shades.
 const DEFAULT_TRANSLUCENT_SHADES = false
+
+// The values of terminal.default-session: the kind of session a tab opens
+// when its URL names none. Quick keeps the behavior from before sessions
+// could persist.
+const SESSION_MODE_QUICK = "quick"
+const SESSION_MODE_PERSISTENT = "persistent"
+const DEFAULT_SESSION_MODE = SESSION_MODE_QUICK
 const DEFAULT_PROFILE_NAME = "default"
 const DEFAULT_SHOW_MENUBAR = "hover"
 const SHOW_MENUBAR_HOVER = "hover"

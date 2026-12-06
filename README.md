@@ -16,6 +16,7 @@ b3tty start --help
 
 * Customizable themes, shareable as .b3theme packages that others can install
 * User defined profiles
+* Persistent sessions that keep running when the tab closes or the server restarts
 * In-browser menu bar for switching themes and profiles at runtime
 * Command palette (Ctrl+Shift+;) for keyboard access to themes, profiles, and settings
 * Mouse support
@@ -158,6 +159,7 @@ Controls the appearance and dimensions of the terminal.
 | `font-size` | int | `14` | Terminal font size in pixels. |
 | `ligatures` | bool | `false` | Show the font's ligatures (for example `->` drawn as an arrow) when the font has them, such as Fira Code or JetBrains Mono. Off unless you turn it on; a font without ligatures looks the same either way. Can also be changed with `b3tty settings set --ligatures` (or `--ligatures=false`) or in the Settings editor's Terminal tab, and takes effect in open sessions immediately. In Safari, ligatures only show with a font that comes with macOS (see `font-family`). |
 | `translucent-shades` | bool | `false` | Draw the shade characters `░`, `▒`, and `▓` (U+2591–U+2593, CP437 0xB0–0xB2) as solid blocks of the text color at 25%, 50%, and 75% opacity, instead of the font's dithered patterns. With a background-image theme, the image shows through them. Copied text keeps the original characters. Can also be changed with `b3tty settings set --translucent-shades` (or `--translucent-shades=false`) or in the Settings editor's Terminal tab, and takes effect in open sessions immediately. |
+| `default-session` | string | `quick` | The kind of session a new tab opens when its URL names none: `quick` or `persistent` (see [Sessions](#sessions)). Any other value is rejected when b3tty starts. Can also be set with `b3tty start --default-session`, `b3tty settings set --default-session`, or in the Settings editor's Terminal tab (**New Tabs Open**). A change applies to tabs opened afterwards; open sessions keep their kind. |
 | `rows` | int | `24` | Number of terminal rows. |
 | `columns` | int | `0` | Number of terminal columns. `0` means auto-fit to the browser window width. |
 
@@ -239,7 +241,7 @@ Profiles are used to set the default terminal behavior when navigating to the b3
 
 Unlike server, terminal, and theme settings, different profiles can be used by different browser tabs (or browser windows) when connecting to the b3tty server. To use a profile defined in the b3tty config file, add the `profile=` query parameter to the end of the b3tty url where the value is the name of the profile to use. When more than one profile is configured, a **Profiles** menu also appears in the menu bar; selecting a profile from it opens that profile in a new browser tab.
 
-When a non-default profile is active, the profile's name (its key in the config file) is displayed in a small label below the terminal in the browser. The label uses the configured font family, font size, and theme foreground and background colors. The label is hidden when using the default profile.
+When a non-default profile is active, the profile's name (its key in the config file) is displayed in a small label below the terminal in the browser. The label uses the configured font family, font size, and theme foreground and background colors. The label is hidden when using the default profile. A tab on a persistent session takes the label from the session's own profile, even though its URL doesn't name the profile.
 
 When more than one profile is configured, the server lists them on startup with their URL, shell, and working directory:
 
@@ -251,6 +253,61 @@ When more than one profile is configured, the server lists them on startup with 
 
 Profile names are sorted alphabetically and aligned for readability.
 
+## Sessions
+
+Every tab runs its shell in a session, and a session is one of two kinds:
+
+- **Quick** — the session belongs to its tab: closing or reloading the tab ends it, and so does stopping the server. This is how b3tty has always worked, and it is the default.
+- **Persistent** — the session keeps running after its tab closes, and after the server stops or restarts, until its shell exits or you end it. Any tab can attach to it later and pick up where it left off.
+
+A tab whose URL names no session opens the kind set by `default-session` (see [`terminal`](#terminal)). A quick session's shell runs under the b3tty server itself. A persistent session's shell runs under its own small b3tty process (a *session host*), which is what lets it outlive the server. Sessions don't survive logging out or rebooting the machine.
+
+### Starting sessions
+
+The menu bar's **Session** menu and the command palette's **Sessions** group start sessions in a new browser tab, leaving the current tab and its session as they are:
+
+- **New Persistent Session** (`new:persistent-session`) starts a persistent session at the current tab's size and with its profile.
+- **New Quick Session** (`new:quick-session`) opens a quick session, even when `default-session` is `persistent`. A URL with `?mode=quick` does the same.
+- **Attach to Session…** (`attach:session`) opens the session manager.
+
+If the browser blocks the new tab, a dialog asks you to allow pop-ups for b3tty; if the server can't be reached or refuses, the new tab closes and a dialog says why.
+
+### Session manager
+
+The session manager lists every running session: its nickname (or its id when it has none), id, mode, size, when it started, and its state (attached, detached, not responding, or older version). The session this tab is on is outlined and marked "this tab". The list updates live while the manager is open.
+
+- **Attach** opens the session in a new browser tab and never replaces the current one. Attaching to a session that another tab has open takes it over, so the manager asks first; the other tab is told and offers **Re-attach**, which takes the session back. Quick sessions belong to the tab that opened them, and sessions that aren't responding or were started by an older b3tty can't be attached, so they have no **Attach**.
+- **End** asks first, then kills the session and every program in it. Any session can be ended.
+
+### Re-attaching and reconnecting
+
+A tab on a persistent session keeps the session in its URL, so reloading it or opening a bookmark of it later attaches to the same shell. On attaching, the tab redraws the session's recent output (up to the last 1 MB) and full-screen programs such as editors redraw themselves.
+
+If a persistent tab's connection drops, for example because the server restarted, it reconnects on its own, showing a small "Reconnecting…" badge. After 10 attempts, about a minute and a half, it gives up and offers **Retry**. While a tab can't reach its session (taken over, reconnecting, or given up), the terminal hides its cursor and ignores the keyboard.
+
+When a quick session's shell exits, or its connection closes, a dialog says so; a quick tab never reconnects.
+
+### Session URLs and tokens
+
+A persistent tab's URL has the form `?session=<id>&token=<session token>`. The session token is the session's own: it opens only that session, stays the same across server restarts (unlike the token the server prints at startup, which is new every time), and stops working when the session ends. A tab opened with the server's token, as **Attach** does, swaps it for the session's own token when it attaches. Anyone with a session URL can use that session, and through it b3tty as you, so keep it as private as the server's URL.
+
+### Sessions from the command line
+
+`b3tty session list` prints the running sessions as a table: id, nickname, mode, state (worded as in the session manager), size, when each started, and whether a tab is attached. `--json` prints the same list as JSON, in the session API's format.
+
+`b3tty session kill <id-or-nickname>` ends a session and prints how it ended, for example `session 1a2b3c4d "work" ended (killed by a signal)`, or `(exit code N)` when its shell exited by itself first. It exits non-zero for a name that matches no session.
+
+Both work whether or not a server is running:
+
+- **Server running** — they ask it, using the port and token in its lock file, so the results are the ones the session manager shows.
+- **No server running** — they talk to each session's host themselves. `list` shows the hosts a server would find and changes nothing. `kill` asks a host that answers to end its session, and reports its exit code. A host that doesn't answer, or that an older b3tty started, gets SIGTERM, then SIGKILL two seconds later, and its exit code can't be known. A session whose host has already gone only has its files removed. A pid is signalled only after b3tty checks it is still that session's host, so a pid that another program has reused is never touched. A host that isn't responding can't tell anyone its nickname, so it can only be named by its id.
+
+Sessions are never cleaned up behind your back: a persistent session runs until its shell exits or you end it.
+
+### Where session files live
+
+Each persistent session has a registry file, `~/.config/b3tty/sessions/<id>.json`, and a socket its host listens on, `<id>.sock` in the same directory (or in a private directory under `$XDG_RUNTIME_DIR` or `$TMPDIR` when that path would be too long for a socket). The directory and files are readable only by your user, since a persistent session's registry file holds its token. The server and `b3tty session` keep this directory up to date: a session's files are removed when it ends, and leftovers are cleaned up when the server starts.
+
 ## Menu bar
 
 The menu bar is a browser-side control strip that appears at the top of the terminal page when at least one theme or one non-default profile is configured. It is always present in the DOM but completely hidden when there is nothing to show.
@@ -260,6 +317,8 @@ The menu bar is a browser-side control strip that appears at the top of the term
 - Hovering over the trigger slides the full menu bar into view.
 - The menu bar automatically hides after 5 seconds of inactivity, or immediately when you click outside it.
 - When the menu bar opens or closes, the terminal resizes to fill the available space.
+
+**Session menu** — **New Persistent Session**, **New Quick Session**, and **Attach to Session…** (see [Sessions](#sessions)).
 
 **Themes menu** — The first item is always **Select Theme…**, which opens the Theme Selector overlay (see below). When `available-themes` lists any themes, a separator is shown followed by one item per theme, in list order; selecting a theme applies it immediately without reloading the page.
 
@@ -277,6 +336,7 @@ Each command's label starts with its kind, so commands that open a dialog are ea
 - `copy:theme` and `delete:theme` open the Theme Editor on the active theme and go straight to its **Copy…** or **Delete…** (see [Theme Editor](#theme-editor))
 - `theme:<name>` (for example `theme:b3tty-light`), one per theme in the Themes menu, switches to that theme
 - `profile:<name>`, one per non-default profile, opens that profile in a new browser tab
+- `new:persistent-session`, `new:quick-session`, and `attach:session`, in the **Sessions** group, do what the Session menu's items do (see [Sessions](#sessions))
 
 Themes and profiles added while the page is open appear in the palette right away. With an empty search, recently run commands are listed first; recents are remembered in the browser across page reloads.
 
@@ -448,9 +508,9 @@ Debug mode has no effect on normal terminal operation and is intended for develo
 
 ## Architecture
 
-b3tty uses a client/server model to enable the connection from a web browser to a pseudo terminal. When the server is started, a url where b3tty can be accessed from a web browser is displayed. When the url is visited through a web browser, the server renders an HTML page containing a JSON configuration object (`window.B3TTY`) with the terminal settings, then loads the frontend JavaScript bundle. The frontend determines the width of the browser window to know how many columns to use, then sends that size to the server and waits for confirmation before opening a WebSocket connection. The server then forks a new pseudo terminal process sized to those dimensions. All keyboard input is forwarded over the WebSocket to the pseudo terminal, and any output from the pseudo terminal is sent back and displayed on the page.
+b3tty uses a client/server model to enable the connection from a web browser to a pseudo terminal. When the server is started, a url where b3tty can be accessed from a web browser is displayed. When the url is visited through a web browser, the server renders an HTML page containing a JSON configuration object (`window.B3TTY`) with the terminal settings, then loads the frontend JavaScript bundle. The frontend determines the width of the browser window to know how many columns to use, then opens a WebSocket connection with that size. For a quick session, the server starts a new pseudo terminal sized to those dimensions itself; for a persistent one, it starts a session host, a copy of b3tty that owns the pseudo terminal, and relays between it and the WebSocket over a Unix socket (see [Sessions](#sessions)). All keyboard input is forwarded over the WebSocket to the pseudo terminal, and any output from the pseudo terminal is sent back and displayed on the page.
 
-When the WebSocket connection closes unexpectedly (e.g. a network drop), a modal dialog is displayed in the browser informing the user that the connection has been closed. The terminal cursor is also hidden at this point. Dismissing the modal by clicking OK restores the page to its normal state. Clean closes — such as the shell process exiting normally — write `[exited]` to the terminal but suppress the dialog.
+When the shell exits, `[exited]` is written to the terminal, the cursor is hidden, and a dialog shows the shell's exit code (or that it was killed by a signal). When the WebSocket connection closes unexpectedly without an exit (e.g. a network drop), a dialog says the connection has been closed instead.
 
 ### A word on security
 
@@ -464,7 +524,7 @@ The server will only allow connections from localhost or 127.0.0.1 as part of an
 
 By default, when the server starts, the url with a token of 24 randomly generated characters is provided and must be provided to access the b3tty client in the browser. This is to prevent a user without access to the terminal session where b3tty was started from guessing the url. This behavior can be disabled by passing the `--no-auth` flag at start up or setting the `server.no-auth: true` property in the b3tty config.
 
-The token is required on every request except the static client files: the page itself, the WebSocket connection that carries the terminal session (`/ws`), the background image (`/background`), and every API endpoint the browser client and the `b3tty settings` / `b3tty theme` commands use to change settings, themes, and profiles. The browser client and the CLI pass it along automatically (the CLI reads it from the running server's lock file, `~/.config/b3tty/b3tty.lock`, which only your user can read). Without it, any program able to reach the port could open a shell, or quietly change what a profile runs or turn authentication off.
+The token is required on every request except the static client files: the page itself, the WebSocket connection that carries the terminal session (`/ws`), the background image (`/background`), and every API endpoint the browser client and the `b3tty settings` / `b3tty theme` / `b3tty session` commands use to change settings, themes, profiles, and sessions. A persistent session's URL carries that session's own token instead, which opens only that session (see [Session URLs and tokens](#session-urls-and-tokens)). The browser client and the CLI pass it along automatically (the CLI reads it from the running server's lock file, `~/.config/b3tty/b3tty.lock`, which only your user can read). Without it, any program able to reach the port could open a shell, or quietly change what a profile runs or turn authentication off.
 
 Each failed token validation on the page itself incurs an exponential backoff delay before the 403 response is sent: 1s after the first failure, doubling on each subsequent attempt up to a maximum of 30s. The counter resets when a valid token is presented. Backoff is skipped entirely when `--no-auth` is set.
 
@@ -474,7 +534,7 @@ The server sets a `Content-Security-Policy` header on every page response. Scrip
 
 #### CSRF protection
 
-The `POST /size` endpoint (used by the frontend to communicate terminal dimensions before opening the WebSocket) is protected against cross-site request forgery. Requests that carry a `Sec-Fetch-Site` header with a value other than `same-origin` are rejected. This header is set automatically by browsers and cannot be overridden by page scripts.
+Every API request that changes something (settings, themes, profiles, sessions) is protected against cross-site request forgery. Requests that carry a `Sec-Fetch-Site` header with a value other than `same-origin` are rejected. This header is set automatically by browsers and cannot be overridden by page scripts.
 
 #### TLS
 

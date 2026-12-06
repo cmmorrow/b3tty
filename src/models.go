@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/google/shlex"
+	"gopkg.in/yaml.v3"
 )
 
 // TerminalClient holds the terminal-display settings shared across in-memory
@@ -28,9 +29,32 @@ type TerminalClient struct {
 	// solid blocks at 25%, 50%, and 75% opacity instead of the font's
 	// dithered glyphs (see shade-swap.ts in the client).
 	TranslucentShades bool `yaml:"translucent-shades" json:"translucentShades"`
+	// DefaultSession is the kind of session a tab opens when its URL names
+	// none: quick (ends with the tab) or persistent (outlives it). Changing
+	// it affects only tabs opened afterwards.
+	DefaultSession DefaultSessionMode `yaml:"default-session" json:"defaultSession"`
 }
 
-func NewTerminalClient(rows *int, columns *int, autoResize *bool, fontFamily *string, fontSize *int, ligatures *bool, translucentShades *bool) *TerminalClient {
+// DefaultSessionMode is the default-session setting: SESSION_MODE_QUICK or
+// SESSION_MODE_PERSISTENT. Its YAML decode rejects any other value, so a bad
+// one in conf.yaml fails with a line number like a wrong type does.
+type DefaultSessionMode string
+
+// UnmarshalYAML decodes a default-session value, accepting only quick or
+// persistent.
+func (m *DefaultSessionMode) UnmarshalYAML(value *yaml.Node) error {
+	var s string
+	if err := value.Decode(&s); err != nil {
+		return err
+	}
+	if !ValidateDefaultSession(s) {
+		return fmt.Errorf("line %d: default-session must be %q or %q, not %q", value.Line, SESSION_MODE_QUICK, SESSION_MODE_PERSISTENT, s)
+	}
+	*m = DefaultSessionMode(s)
+	return nil
+}
+
+func NewTerminalClient(rows *int, columns *int, autoResize *bool, fontFamily *string, fontSize *int, ligatures *bool, translucentShades *bool, defaultSession *string) *TerminalClient {
 	return &TerminalClient{
 		Rows:              *rows,
 		Columns:           *columns,
@@ -39,6 +63,7 @@ func NewTerminalClient(rows *int, columns *int, autoResize *bool, fontFamily *st
 		FontSize:          *fontSize,
 		Ligatures:         *ligatures,
 		TranslucentShades: *translucentShades,
+		DefaultSession:    DefaultSessionMode(*defaultSession),
 	}
 }
 

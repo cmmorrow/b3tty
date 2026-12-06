@@ -1,6 +1,6 @@
 /**
  * Entry point of the design system bundle (see build.ts). Importing
- * ../components/index.ts defines all twelve b3tty-* custom elements; this module then
+ * ../components/index.ts defines all fourteen b3tty-* custom elements; this module then
  * assigns window.B3tty with the helpers and fixture data the previews use.
  */
 import "../components/index.ts";

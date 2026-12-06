@@ -17,14 +17,43 @@ import type {
     TerminalClient,
     PaletteCommand,
     ThemeLists,
+    SessionControl,
+    SessionInfo,
+    CreateSessionRequest,
 } from "./types.ts";
-import { DEFAULT_BACKGROUND_IMAGE_TRANSPARENCY } from "./types.ts";
+import { DEFAULT_BACKGROUND_IMAGE_TRANSPARENCY, isSessionControl, isSessionsBroadcast } from "./types.ts";
 import { isValidWsProtocol, isValidPort, isValidUri } from "./validators.ts";
-import { postThemeConfig, postAddTheme, getSettings } from "./api.ts";
+import {
+    postThemeConfig,
+    postAddTheme,
+    getSettings,
+    getSessions,
+    setApiToken,
+    apiToken,
+    postCreateSession,
+} from "./api.ts";
+import {
+    acceptsInput,
+    connectionReducer,
+    connectionView,
+    connectionDialogStep,
+    initialConnectionState,
+    nudgedSize,
+    parseSessionParams,
+    reconnectDelay,
+    replayStartsInAltScreen,
+    sessionSearch,
+    sessionTitle,
+    type ConnectionAction,
+    type ConnectionState,
+} from "./connection-state.ts";
 import { ShadeSwapper } from "./shade-swap.ts";
 import type {
+    AttachSessionDetail,
     B3ttyDialog,
     B3ttyMenuBar,
+    B3ttySessionBadge,
+    B3ttySessionManager,
     B3ttyThemePicker,
     MenuBarColors,
     ThemeExportRequest,
@@ -193,7 +222,11 @@ export function buildTermOptions(
  * carried as query parameters so the server can size the pty at upgrade time
  * without a separate /size round trip before the socket opens. The server
  * requires the page's auth token on /ws, so it is carried over from the page's
- * own query string (`search`) when present (it is absent in no-auth mode).
+ * own query string (`search`) when present (it is absent in no-auth mode): the
+ * run token, or for a persistent tab its session's own token. session, when given,
+ * attaches to that persistent session instead of starting a quick one. Without it,
+ * the page's mode (mode=quick, from New Quick Session) is carried over too, so the
+ * tab opens a quick session whatever the default-session setting says.
  */
 export function buildWsUrl(
     wsProtocol: string,
@@ -201,7 +234,8 @@ export function buildWsUrl(
     port: number,
     cols: number,
     rows: number,
-    search = ""
+    search = "",
+    session?: string
 ): URL {
     if (!isValidWsProtocol(wsProtocol)) throw new Error(`Invalid WebSocket protocol: "${wsProtocol}"`);
     if (!isValidUri(uri)) throw new Error(`Invalid URI: "${uri}"`);
@@ -209,8 +243,12 @@ export function buildWsUrl(
     const url = new URL(`${wsProtocol}://${uri}:${port}/ws`);
     url.searchParams.set("cols", String(cols));
     url.searchParams.set("rows", String(rows));
-    const token = new URLSearchParams(search).get("token");
+    const params = new URLSearchParams(search);
+    const token = params.get("token");
     if (token) url.searchParams.set("token", token);
+    const mode = params.get("mode");
+    if (session) url.searchParams.set("session", session);
+    else if (mode) url.searchParams.set("mode", mode);
     return url;
 }
 
@@ -220,7 +258,9 @@ export function buildWsUrl(
  * writeCallback, when provided, is passed to term.write and fires after xterm.js has
  * fully parsed and rendered the data — used by debug timing to mark the end of a round-trip.
  * Text messages are JSON control messages, dispatched by type to onSettings, onTheme
- * (whose name is "" when the server switched to no theme), and onThemes.
+ * (whose name is "" when the server switched to no theme), onThemes, onSession (the
+ * tab's own session: attached, taken-over, exited, disconnected) and onSessions (the
+ * session list broadcast).
  */
 export function handleSocketMessage(
     event: SocketMessageEvent,
@@ -229,17 +269,29 @@ export function handleSocketMessage(
     writeCallback?: () => void,
     onSettings?: (t: TerminalClient) => void,
     onTheme?: (name: string, theme: ThemeActivateResponse) => void,
-    onThemes?: (lists: ThemeLists) => void
+    onThemes?: (lists: ThemeLists) => void,
+    onSession?: (msg: SessionControl) => void,
+    onSessions?: (sessions: SessionInfo[]) => void
 ): void {
     if (!(event.data instanceof ArrayBuffer)) {
         if (typeof event.data === "string" && event.data.length > 0) {
             try {
-                const msg = JSON.parse(event.data) as {
+                const parsed: unknown = JSON.parse(event.data);
+                if (isSessionControl(parsed)) {
+                    onSession?.(parsed);
+                    return;
+                }
+                if (isSessionsBroadcast(parsed)) {
+                    onSessions?.(parsed.sessions);
+                    return;
+                }
+                const msg = parsed as {
                     type: string;
                     terminal?: TerminalClient;
                     name?: string;
                     theme?: ThemeActivateResponse;
                 } & Partial<ThemeLists>;
+                if (typeof msg !== "object" || msg === null) return;
                 if (msg.type === "settings" && msg.terminal && onSettings) {
                     onSettings(msg.terminal);
                 } else if (msg.type === "theme" && typeof msg.name === "string" && msg.theme && onTheme) {
@@ -452,24 +504,37 @@ export function applyThemeBroadcast(
     menuBar?.updateColors(colors);
 }
 
+/** Turns the alternate screen on, ahead of a replay that starts in it. */
+export const ALT_SCREEN_ON = "\x1b[?1049h";
+
 /**
- * Handles a WebSocket close event by writing an exit notice to the terminal.
- * The "Connection closed" dialog is shown only when wasClean is false, indicating
- * an unexpected drop rather than a server- or client-initiated close handshake.
- * alertFn is injectable for testing. The "Socket closed" console message is
- * gated behind debug, matching every other connection-lifecycle log.
+ * The text to write for a replay: the replay, preceded by ALT_SCREEN_ON when it
+ * starts in the alternate screen (see replayStartsInAltScreen). The terminal is
+ * reset just before, so the replay draws on a clean screen.
  */
-export function handleSocketClose(
-    term: TerminalLike,
-    alertFn: (msg: string) => void,
-    wasClean = false,
-    debug = false
-): void {
-    if (debug) console.log("Socket closed");
-    term.writeln("[exited]");
-    if (!wasClean) {
-        alertFn("Connection closed");
-    }
+export function replayText(replay: string, altScreenAtEnd: boolean): string {
+    return replayStartsInAltScreen(replay, altScreenAtEnd) ? ALT_SCREEN_ON + replay : replay;
+}
+
+/** How long the resize nudge holds the nudged size before going back. */
+export const RESIZE_NUDGE_HOLD_MS = 100;
+
+/**
+ * Wraps socket for keyboard input (initTerm's onData), dropping whatever is sent
+ * while paused() is true. Used while the replay is written: replayed output holds
+ * the queries programs sent long ago (device attributes, cursor position, colors,
+ * mode reports), and xterm.js answers each one through onData, which would type
+ * those answers into whatever is running now.
+ */
+export function gatedSocket(socket: SocketLike, paused: () => boolean): SocketLike {
+    return {
+        get readyState() {
+            return socket.readyState;
+        },
+        send(data: string) {
+            if (!paused()) socket.send(data);
+        },
+    };
 }
 
 /**
@@ -615,12 +680,52 @@ export function applyThemeStyles(
         containerEl.style.background = theme.background || "";
     }
 
+    // Colored even while empty (terminal.css hides it then), since the tab fills it
+    // in from its session's profile once attached (see profileLabel).
     const profileEl = requireElement("profile");
-    if (profileEl.textContent?.trim()) {
-        profileEl.style.color = setLight(theme.foreground);
-        profileEl.style.background = hasBackgroundImage ? "" : setDark(theme.background);
+    profileEl.style.color = setLight(theme.foreground);
+    profileEl.style.background = hasBackgroundImage ? "" : setDark(theme.background);
+}
+
+/**
+ * The bottom-left profile label for a session's profile: "" (hidden) for the
+ * default profile, as the page template does. The tab sets it from the session it
+ * attached to, since the page only knows the profile its own URL named, which a
+ * persistent session's URL (new, attached from the session manager, reloaded, or
+ * re-attached after a restart) doesn't carry.
+ */
+export function profileLabel(profile: string): string {
+    return profile && profile !== "default" ? `Profile: ${profile}` : "";
+}
+
+/**
+ * Makes the terminal look and act live or not. While input can't reach a session
+ * (taken over, reconnecting, given up, ended), keyboard input is disabled and the
+ * cursor hidden, focused or not, so a dead tab doesn't look like a live one. Going
+ * live shows the cursor again explicitly: term.reset() doesn't (xterm clears the
+ * hidden flag only on RIS or DECSTR). terminal.ts goes live on "attached", before
+ * the replay is written, so a replay that hides the cursor (a full-screen program)
+ * still wins.
+ */
+export function setTerminalActive(
+    term: Pick<TerminalLike, "write"> & { options: ITerminalOptions; blur(): void },
+    active: boolean
+): void {
+    term.options.disableStdin = !active;
+    term.options.cursorInactiveStyle = active ? "outline" : "none";
+    if (active) {
+        term.write(SHOW_CURSOR);
+    } else {
+        term.write(HIDE_CURSOR);
+        term.blur();
     }
 }
+
+/** DECTCEM on: shows the cursor. */
+export const SHOW_CURSOR = "\x1b[?25h";
+
+/** DECTCEM off: hides the cursor until SHOW_CURSOR (term.reset() keeps it hidden). */
+export const HIDE_CURSOR = "\x1b[?25l";
 
 /**
  * Applies all config-driven styles to the page: CSS custom properties for font,
@@ -676,12 +781,97 @@ export async function handleThemeChange(
 }
 
 /**
- * Opens the named profile in a new tab, preserving any existing query parameters.
+ * The query string for a new tab that opens a new session (never this tab's):
+ * the page's parameters without session, token and mode, plus the run token
+ * (null in no-auth mode) and `set`. A persistent tab's URL carries its session
+ * and that session's own token, which is good for that session only, so the new
+ * tab gets the run token, the only one that opens a new session. Returns "" for
+ * no parameters.
+ */
+export function newTabSearch(search: string, runToken: string | null, set: Record<string, string> = {}): string {
+    const params = new URLSearchParams(search);
+    params.delete("session");
+    params.delete("token");
+    params.delete("mode");
+    if (runToken) params.set("token", runToken);
+    for (const [key, value] of Object.entries(set)) params.set(key, value);
+    const query = params.toString();
+    return query ? `?${query}` : "";
+}
+
+/**
+ * The URL of a new tab on a quick session (New Quick Session): mode=quick makes /ws
+ * open a quick one even when default-session is persistent. Its token is the run
+ * token, as any quick tab's is.
+ */
+export function quickSessionUrl(search: string, runToken: string | null): string {
+    return `/${newTabSearch(search, runToken, { mode: "quick" })}`;
+}
+
+/**
+ * The URL of a new tab attached to the persistent session id, carrying the session's
+ * own token from POST /sessions ("" in no-auth mode) and never the run token, which
+ * the tab gets over its WebSocket instead.
+ */
+export function persistentSessionUrl(id: string, sessionToken: string): string {
+    const params = new URLSearchParams({ session: id });
+    if (sessionToken) params.set("token", sessionToken);
+    return `/?${params.toString()}`;
+}
+
+/**
+ * The URL of a new tab attached to the persistent session id from the session
+ * manager, which has no copy of the session's own token (GET /sessions never
+ * returns one), so the tab is opened with the run token (null in no-auth mode).
+ * The server's "attached" message then hands that tab the session's own token,
+ * which replaces the run token in its URL, so reloads and bookmarks keep working
+ * after a restart. Only the session's id and the token go in: no profile, which
+ * the page would otherwise apply, and no mode.
+ */
+export function attachSessionUrl(id: string, runToken: string | null): string {
+    const params = new URLSearchParams({ session: id });
+    if (runToken) params.set("token", runToken);
+    return `/?${params.toString()}`;
+}
+
+/**
+ * The prepare step of Attach in the session manager: checks the session is still
+ * there to attach to (which also shows the server answers and the token works),
+ * then returns its tab's URL. Throws with the reason otherwise.
+ */
+export async function prepareAttach(
+    id: string,
+    list: () => Promise<SessionInfo[]>,
+    runToken: string | null
+): Promise<string> {
+    const s = (await list()).find((x) => x.id === id);
+    if (!s) throw new Error("the session has ended");
+    if (s.mode !== "persistent") throw new Error("a quick session belongs to its own tab");
+    if (s.state === "not-responding" || s.state === "needs-old-version") {
+        throw new Error("the session can only be ended");
+    }
+    return attachSessionUrl(id, runToken);
+}
+
+/**
+ * The POST /sessions body for New Persistent Session: this tab's size, so the new
+ * session's first prompt is drawn at the size its tab will have, and the page's
+ * profile when it names one (otherwise the server uses the default profile).
+ */
+export function newSessionRequest(search: string, cols: number, rows: number): CreateSessionRequest {
+    const req: CreateSessionRequest = { cols, rows };
+    const profile = new URLSearchParams(search).get("profile");
+    if (profile) req.profile = profile;
+    return req;
+}
+
+/**
+ * Opens the named profile in a new tab on a new session, preserving the page's other
+ * query parameters.
  */
 export function openProfileTab(name: string): void {
-    const params = new URLSearchParams(window.location.search);
-    params.set("profile", name);
-    window.open(`/?${params.toString()}`, "_blank");
+    const search = window.location.search;
+    window.open(`/${newTabSearch(search, apiToken(search), { profile: name })}`, "_blank");
 }
 
 /**
@@ -830,6 +1020,55 @@ export function isCommandPaletteShortcut(
     return e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.code === "Semicolon";
 }
 
+/** Shown when the browser refuses to open a new session's tab. */
+export const POPUP_BLOCKED_MESSAGE = "The browser blocked the new tab. Allow pop-ups for b3tty, then try again.";
+
+/**
+ * The reason a new session's tab couldn't be opened. fetch rejects with a TypeError
+ * when the request never got an answer (the server is down or unreachable), whose
+ * browser-specific message ("Failed to fetch", "Load failed") says nothing useful;
+ * any other error carries the server's reason.
+ */
+export function sessionErrorReason(err: unknown): string {
+    if (err instanceof TypeError) return "the b3tty server isn't reachable";
+    return err instanceof Error ? err.message : String(err);
+}
+
+/** The part of a browser window openSessionTab uses. */
+export interface SessionTab {
+    opener: unknown;
+    location: { href: string };
+    close(): void;
+}
+
+/**
+ * Opens a new session's tab: a blank tab at once, since pop-up blockers allow
+ * window.open only synchronously in a click or key handler, then, once prepare
+ * resolves with the session's URL, points the tab at it. If prepare fails (the
+ * server is down, or refused), the blank tab is closed and onError gets the
+ * message to show, prefixed by what; a blocked tab gets POPUP_BLOCKED_MESSAGE
+ * and prepare isn't run. Resolves once the tab is pointed or closed.
+ */
+export async function openSessionTab(
+    open: () => SessionTab | null,
+    prepare: () => Promise<string>,
+    what: string,
+    onError: (message: string) => void
+): Promise<void> {
+    const tab = open();
+    if (!tab) {
+        onError(POPUP_BLOCKED_MESSAGE);
+        return;
+    }
+    tab.opener = null;
+    try {
+        tab.location.href = await prepare();
+    } catch (err) {
+        tab.close();
+        onError(`Couldn't ${what}: ${sessionErrorReason(err)}`);
+    }
+}
+
 /**
  * A command palette entry together with the action it runs.
  */
@@ -854,6 +1093,15 @@ export interface PaletteActions {
     openAbout(): void;
     activateTheme(name: string): void;
     openProfile(name: string): void;
+    /** Creates a persistent session and opens it in a new tab. */
+    newPersistentSession(): void;
+    /** Opens a new tab on a quick session. */
+    newQuickSession(): void;
+    /**
+     * Opens the session manager (attach to a session, end one). Undefined while
+     * there is none, which leaves attach:session out of the palette.
+     */
+    openSessionManager?: (() => void) | undefined;
 }
 
 /**
@@ -862,7 +1110,9 @@ export interface PaletteActions {
  * record in config) are always listed. Themes come from config.themeNames (the Themes
  * menu); profiles exclude "default", matching the Profiles menu. Labels are prefixed by
  * kind (select:/edit:/import:/export:/copy:/delete:/b3tty: for commands that open a dialog,
- * theme:/profile: for ones that act directly) so the two are easy to tell apart.
+ * theme:/profile: for ones that act directly) so the two are easy to tell apart. The
+ * Sessions commands are new:persistent-session and new:quick-session, which open a new
+ * tab, and attach:session, which opens the session manager.
  */
 export function buildPaletteCommands(
     config: Pick<TermConfig, "themeNames" | "profileNames">,
@@ -878,7 +1128,22 @@ export function buildPaletteCommands(
         { id: "open:profile-editor", label: "edit:profile", group: "Profiles", run: actions.openProfileEditor },
         { id: "open:settings", label: "b3tty:settings", group: "b3tty", run: actions.openSettings },
         { id: "open:about", label: "b3tty:about", group: "b3tty", run: actions.openAbout },
+        {
+            id: "session:new-persistent",
+            label: "new:persistent-session",
+            group: "Sessions",
+            run: actions.newPersistentSession,
+        },
+        { id: "session:new-quick", label: "new:quick-session", group: "Sessions", run: actions.newQuickSession },
     ];
+    if (actions.openSessionManager) {
+        commands.push({
+            id: "open:session-manager",
+            label: "attach:session",
+            group: "Sessions",
+            run: actions.openSessionManager,
+        });
+    }
     for (const name of config.themeNames ?? []) {
         commands.push({
             id: `theme:${name}`,
@@ -992,17 +1257,10 @@ export async function main(config: TermConfig): Promise<void> {
         })
         .catch((err) => console.warn("failed to load terminal addons:", err));
 
-    // cols/rows travel on the /ws URL itself so the server can size the pty at
-    // upgrade time with no separate /size round trip before the socket opens.
-    const wsUrl = buildWsUrl(wsProtocol, config.uri, config.port, term.cols, term.rows, window.location.search);
-    const socket = new WebSocket(wsUrl);
-    socket.binaryType = "arraybuffer";
-
     // listenerController cleans up all DOM event listeners when the session ends.
     const listenerController = new AbortController();
     const { signal } = listenerController;
 
-    const decoder = new TextDecoder("utf-8");
     const { onBeforeSend, writeCallback } = buildDebugHooks(!!config.debug);
 
     // refit re-fits the terminal to its container on the next animation frame —
@@ -1012,45 +1270,215 @@ export async function main(config: TermConfig): Promise<void> {
     let menuBar: (HTMLElement & B3ttyMenuBar) | null = null;
     const activeTheme: ActiveTheme = { current: config.activeTheme ?? "" };
 
-    socket.onmessage = (event) => {
-        if (socket.readyState !== 1 && config.debug) {
-            console.log("websocket not ready!");
-        }
-        handleSocketMessage(
-            event as SocketMessageEvent,
-            decoder,
-            term,
-            writeCallback,
-            (t) => {
-                applyTerminalSettings(t, term, config, shades);
-                refit();
-            },
-            (name, themeResp) => {
-                applyThemeBroadcast(name, themeResp, term, menuBar, activeTheme);
-            },
-            (lists) => applyThemeLists(lists, menuBar, config, activeTheme)
-        );
+    // The connection state machine (connection-state.ts). A persistent tab's URL
+    // names its session; it reconnects after a drop, so `socket` is replaced on
+    // every attempt and everything else writes through `currentSocket`.
+    const pageTitle = document.title;
+    let conn: ConnectionState = initialConnectionState(parseSessionParams(window.location.search)?.session ?? null);
+    let socket: WebSocket | null = null;
+    const currentSocket: SocketLike = {
+        get readyState() {
+            return socket?.readyState ?? WebSocket.CLOSED;
+        },
+        send(data: string) {
+            if (socket?.readyState === WebSocket.OPEN) socket.send(data);
+        },
     };
+    let decoder = new TextDecoder("utf-8");
+    // Set by "attached" to the server's alternate-screen flag until the replay,
+    // the next binary message (always sent, even empty), has been written.
+    let replayAltScreen: boolean | null = null;
+    // True from "attached" until xterm has parsed the replay; keyboard input,
+    // including xterm's answers to replayed queries, is dropped meanwhile.
+    let replaying = false;
+    // The session's own token from "attached", when this tab's /ws authenticated
+    // with the run token; it replaces the run token in the URL.
+    let sessionToken: string | undefined;
+    // The session this tab is attached to (quick or persistent), for the session
+    // manager, which marks it and won't attach to it.
+    let currentSession: string | null = null;
+    // Set once the components chunk has loaded.
+    let sessionManager: (HTMLElement & B3ttySessionManager) | null = null;
+    const inputSocket = gatedSocket(currentSocket, () => replaying);
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    // Filled in once the components chunk has loaded; render() waits for it.
+    let ui: { dialog: B3ttyDialog; badge: (HTMLElement & B3ttySessionBadge) | null } | null = null;
+    let dialogPhase: ConnectionState["phase"] | null = null;
+    // Whether the dialog on screen is the connection's, so render() may hide it.
+    let connectionDialogOpen = false;
+
+    const render = () => {
+        if (!ui) return;
+        const view = connectionView(conn);
+        ui.badge?.setText(view.badge);
+        const step = connectionDialogStep(view, conn.phase !== dialogPhase, connectionDialogOpen);
+        dialogPhase = conn.phase;
+        if (step?.kind === "show") {
+            ui.dialog.show(step.message, { action: step.action, dismissable: step.dismissable });
+            connectionDialogOpen = true;
+        } else if (step?.kind === "hide") {
+            ui.dialog.hide();
+            connectionDialogOpen = false;
+        }
+    };
+
+    // The resize nudge: once the replay has been drawn, resize the pty to a
+    // slightly different size and back, so a full-screen program redraws over
+    // it. Client side, since only the tab knows when the replay has been drawn
+    // and what size it is now; the server already resizes to the /ws URL's size.
+    const nudgeSize = (ws: WebSocket) => {
+        if (socket !== ws) return;
+        const nudged = nudgedSize(term.cols, term.rows);
+        sendResizeMessage(currentSocket, nudged.cols, nudged.rows);
+        setTimeout(() => {
+            if (socket === ws) sendResizeMessage(currentSocket, term.cols, term.rows);
+        }, RESIZE_NUDGE_HOLD_MS);
+    };
+
+    const onSession = (msg: SessionControl, ws: WebSocket) => {
+        switch (msg.state) {
+            case "attached":
+                if (msg.runToken) setApiToken(msg.runToken);
+                sessionToken = msg.sessionToken;
+                if (msg.session) {
+                    currentSession = msg.session.id;
+                    sessionManager?.setCurrent(currentSession);
+                    requireElement("profile").textContent = profileLabel(msg.session.profile);
+                }
+                if (config.debug) console.log(`[b3tty] attached to session ${msg.session?.id ?? "?"}`);
+                term.reset();
+                decoder = new TextDecoder("utf-8");
+                replayAltScreen = msg.altScreen ?? false;
+                replaying = true;
+                dispatch({ type: "attached", session: msg.session });
+                return;
+            case "taken-over":
+                return dispatch({ type: "taken-over" });
+            case "exited":
+                return dispatch({ type: "exited", code: msg.code });
+            case "disconnected":
+                return dispatch({ type: "host-lost" });
+        }
+    };
+
+    // connect opens a WebSocket for the current state: a quick session, or an
+    // attach to the persistent one (by id once known). cols/rows travel on the
+    // /ws URL itself so the server can size the pty at upgrade time with no
+    // separate /size round trip before the socket opens.
+    const connect = () => {
+        const wsUrl = buildWsUrl(
+            wsProtocol,
+            config.uri,
+            config.port,
+            term.cols,
+            term.rows,
+            window.location.search,
+            conn.persistent ? conn.session : undefined
+        );
+        const ws = new WebSocket(wsUrl);
+        ws.binaryType = "arraybuffer";
+        socket = ws;
+        replayAltScreen = null;
+        replaying = false;
+        ws.onmessage = (event) => {
+            if (socket !== ws) return;
+            if (replayAltScreen !== null && event.data instanceof ArrayBuffer) {
+                const replay = decoder.decode(event.data, { stream: true });
+                const text = replayText(replay, replayAltScreen);
+                replayAltScreen = null;
+                // The callback runs once xterm has parsed the replay, and with it
+                // answered any queries in it.
+                term.write(text, () => {
+                    if (socket !== ws) return;
+                    replaying = false;
+                    writeCallback?.();
+                    if (conn.persistent) nudgeSize(ws);
+                });
+                return;
+            }
+            handleSocketMessage(
+                event as SocketMessageEvent,
+                decoder,
+                term,
+                writeCallback,
+                (t) => {
+                    applyTerminalSettings(t, term, config, shades);
+                    refit();
+                },
+                (name, themeResp) => {
+                    applyThemeBroadcast(name, themeResp, term, menuBar, activeTheme);
+                },
+                (lists) => applyThemeLists(lists, menuBar, config, activeTheme),
+                (msg) => onSession(msg, ws),
+                (sessions) => {
+                    dispatch({ type: "sessions", sessions });
+                    sessionManager?.update(sessions);
+                }
+            );
+        };
+        ws.onclose = (event) => {
+            if (socket !== ws) return;
+            socket = null;
+            if (config.debug) console.log("Socket closed");
+            dispatch({ type: "socket-closed", clean: event.wasClean });
+        };
+        ws.onerror = (event) => {
+            if (config.debug) console.log("A socket error occurred: ", event);
+        };
+        ws.onopen = () => {
+            if (config.debug) console.log("Socket opened");
+        };
+    };
+
+    // dispatch runs an action through the reducer and acts on the transition.
+    function dispatch(action: ConnectionAction): void {
+        const prev = conn;
+        conn = connectionReducer(prev, action);
+        if (conn === prev) return;
+        if (conn.phase === "connecting" && prev.phase !== "connecting") {
+            connect();
+        } else if (conn.phase === "reconnecting" && prev.phase !== "reconnecting") {
+            clearTimeout(retryTimer);
+            const delay = reconnectDelay(conn.attempt);
+            if (config.debug) console.log(`[b3tty] reconnecting in ${delay}ms (attempt ${conn.attempt})`);
+            retryTimer = setTimeout(() => dispatch({ type: "retry" }), delay);
+        }
+        if (conn.persistent && conn.phase === "attached" && prev.phase !== "attached") {
+            // Keep the session (by id, so a rename can't strand it) and its token in
+            // the URL, so a reload or bookmark re-attaches, even after a restart.
+            const search = sessionSearch(window.location.search, conn.session, sessionToken);
+            if (search !== window.location.search) {
+                history.replaceState(history.state, "", `${window.location.pathname}${search}${window.location.hash}`);
+            }
+        }
+        if (conn.nickname !== prev.nickname || conn.phase !== prev.phase) {
+            document.title = sessionTitle(conn.nickname, pageTitle);
+        }
+        if (acceptsInput(conn) !== acceptsInput(prev)) setTerminalActive(term, acceptsInput(conn));
+        if (conn.phase === "ended" || conn.phase === "closed") {
+            listenerController.abort();
+            disableCursor(term);
+            term.writeln("[exited]");
+        }
+        render();
+    }
+
+    connect();
 
     const components = await componentsPromise;
 
     const dialogEl = requireElement("dialog");
     if (!components.isB3ttyDialog(dialogEl)) throw new Error("Element #dialog is not a B3ttyDialog");
-    const dialog: B3ttyDialog = dialogEl;
-    socket.onclose = (event) => {
-        listenerController.abort();
-        disableCursor(term);
-        handleSocketClose(term, (msg) => dialog.show(msg), event.wasClean, !!config.debug);
-    };
-    socket.onerror = (event) => {
-        if (config.debug) console.log("A socket error occurred: ", event);
-    };
-    socket.onopen = () => {
-        if (config.debug) console.log("Socket opened");
-    };
+    ui = { dialog: dialogEl, badge: getOverlay("session-badge", components.isB3ttySessionBadge) };
+    // Re-attach (after a take-over) and Retry (after giving up reconnecting).
+    dialogEl.addEventListener("b3tty-dialog-action", () => {
+        dispatch({ type: "reattach" });
+        term.focus();
+    });
+    render();
 
     const bellElement = requireElement("bell");
-    initTerm(term, socket, bellElement, onBeforeSend);
+    initTerm(term, inputSocket, bellElement, onBeforeSend);
 
     const menuBarEl = document.getElementById("menubar");
     if (menuBarEl) {
@@ -1074,9 +1502,20 @@ export async function main(config: TermConfig): Promise<void> {
     const importDialog = getOverlay("theme-import-dialog", components.isB3ttyThemeImportDialog);
     const exportDialog = getOverlay("theme-export-dialog", components.isB3ttyThemeExportDialog);
     const palette = getOverlay("command-palette", components.isB3ttyCommandPalette);
+    sessionManager = getOverlay("session-manager", components.isB3ttySessionManager);
+    const manager = sessionManager;
 
     // The source of the active theme, which decides what can be done with it.
     const activeSource = () => config.themes?.find((t) => t.name === activeTheme.current)?.source;
+    // Both session commands open their tab through openSessionTab, which must run
+    // synchronously in the click or key handler for window.open to be allowed.
+    const openBlankTab = () => window.open("", "_blank");
+    // The message replaces any connection dialog, so a reconnect attempt's render
+    // leaves it up until the user dismisses it.
+    const showSessionError = (message: string) => {
+        dialogEl.show(message);
+        connectionDialogOpen = false;
+    };
     const actions: PaletteActions = {
         openThemePicker: () => picker?.open(config.themes ?? []),
         openThemeEditor: () => editor?.open(config.themes ?? []),
@@ -1094,13 +1533,55 @@ export async function main(config: TermConfig): Promise<void> {
         openAbout: () => aboutDialog?.open(),
         activateTheme: (name) => void activateTheme(name, term, menuBar, activeTheme),
         openProfile: openProfileTab,
+        // Both open a new tab, so this tab's session is never replaced. The tab is
+        // opened here, in the click or key handler, before anything is awaited, or
+        // pop-up blockers would stop it.
+        newPersistentSession: () =>
+            void openSessionTab(
+                openBlankTab,
+                async () => {
+                    const created = await postCreateSession(
+                        newSessionRequest(window.location.search, term.cols, term.rows)
+                    );
+                    return persistentSessionUrl(created.id, created.token);
+                },
+                "start a persistent session",
+                showSessionError
+            ),
+        // A quick session is created by the new tab's own /ws, so this only checks
+        // the server answers (an authenticated GET /sessions) before pointing the tab
+        // at it; otherwise the tab would open on an error page.
+        newQuickSession: () =>
+            void openSessionTab(
+                openBlankTab,
+                async () => {
+                    await getSessions();
+                    const search = window.location.search;
+                    return quickSessionUrl(search, apiToken(search));
+                },
+                "open a quick session",
+                showSessionError
+            ),
+        // Undefined without the dialog, which leaves Attach to Session… out of the
+        // Session menu and the palette.
+        openSessionManager: manager ? () => manager.open(currentSession) : undefined,
     };
+    if (menuBar) menuBar.sessionManager = actions.openSessionManager !== undefined;
 
     // Closing any menu dialog (Cancel, or OK after a successful save) returns focus to
     // the terminal, like the command palette. The connection-closed dialog is excluded.
     // The import/export dialogs only dispatch b3tty-overlay-close when opened without an
     // opener (from the palette); opened from the theme editor, they refocus it instead.
-    for (const overlay of [picker, editor, profileEditor, settingsEditor, aboutDialog, importDialog, exportDialog]) {
+    for (const overlay of [
+        picker,
+        editor,
+        profileEditor,
+        settingsEditor,
+        aboutDialog,
+        importDialog,
+        exportDialog,
+        manager,
+    ]) {
         overlay?.addEventListener("b3tty-overlay-close", () => term.focus(), { signal });
     }
 
@@ -1146,6 +1627,22 @@ export async function main(config: TermConfig): Promise<void> {
         },
         { signal }
     );
+    // Attach in the session manager: dispatched synchronously in its click
+    // handler, so the blank tab can still be opened here. The tab gets the run
+    // token, which its "attached" message swaps for the session's own.
+    manager?.addEventListener(
+        "b3tty-attach-session",
+        (e) => {
+            const { id } = (e as CustomEvent<AttachSessionDetail>).detail;
+            void openSessionTab(
+                openBlankTab,
+                () => prepareAttach(id, getSessions, apiToken(window.location.search)),
+                "attach to the session",
+                showSessionError
+            );
+        },
+        { signal }
+    );
     if (profileEditor) {
         profileEditor.addEventListener("b3tty-profile-edited", (e) => handleProfileEdited(e, menuBar, config), {
             signal,
@@ -1175,6 +1672,9 @@ export async function main(config: TermConfig): Promise<void> {
         menuBarEl.addEventListener("b3tty-open-profile-editor", actions.openProfileEditor, { signal });
         menuBarEl.addEventListener("b3tty-open-settings-editor", actions.openSettings, { signal });
         menuBarEl.addEventListener("b3tty-open-about-dialog", actions.openAbout, { signal });
+        menuBarEl.addEventListener("b3tty-new-persistent-session", actions.newPersistentSession, { signal });
+        menuBarEl.addEventListener("b3tty-new-quick-session", actions.newQuickSession, { signal });
+        menuBarEl.addEventListener("b3tty-open-session-manager", () => actions.openSessionManager?.(), { signal });
     }
 
     if (palette) {
@@ -1214,7 +1714,7 @@ export async function main(config: TermConfig): Promise<void> {
     }
 
     term.onResize(({ cols, rows }) => {
-        sendResizeMessage(socket, cols, rows);
+        sendResizeMessage(currentSocket, cols, rows);
     });
 
     if (config.autoResize ?? true) {

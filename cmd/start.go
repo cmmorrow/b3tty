@@ -15,6 +15,7 @@ var fontFamily string
 var fontSize int
 var ligatures bool
 var translucentShades bool
+var defaultSession string
 var rows int
 var columns int
 var uri string
@@ -58,6 +59,9 @@ configuration. For additional security, b3tty supports TLS over https and wss.`,
 		if !src.ValidateShowMenubar(showMenubar) {
 			src.Fatalf("show-menubar must be one of: hover, visible, disable")
 		}
+		if !src.ValidateDefaultSession(defaultSession) {
+			src.Fatalf("default-session must be one of: quick, persistent")
+		}
 		if rows < 10 {
 			src.Fatalf("rows must be 10 or greater")
 		}
@@ -78,7 +82,7 @@ configuration. For additional security, b3tty supports TLS over https and wss.`,
 			startupProfile = src.DEFAULT_PROFILE_NAME
 		}
 		ts := src.TerminalServer{
-			Client:          src.NewTerminalClient(&rows, &columns, &autoResize, &fontFamily, &fontSize, &ligatures, &translucentShades),
+			Client:          src.NewTerminalClient(&rows, &columns, &autoResize, &fontFamily, &fontSize, &ligatures, &translucentShades, &defaultSession),
 			Theme:           theme,
 			Server:          src.NewServer(&uri, &port, &noAuth, &src.TLS{CertFilePath: certFile, KeyFilePath: keyFile, Enabled: tls}),
 			Profiles:        profiles,
@@ -127,6 +131,7 @@ func init() {
 	startCmd.Flags().BoolVar(&noAuth, "no-auth", false, "Disable API token verification. Using this flag will reduce security posture.")
 	startCmd.Flags().BoolVar(&noBrowser, "no-browser", false, "Disables opening b3tty in the default browser.")
 	startCmd.Flags().StringVar(&showMenubar, "show-menubar", src.DEFAULT_SHOW_MENUBAR, "Menu bar visibility: hover, visible, or disable.")
+	startCmd.Flags().StringVar(&defaultSession, "default-session", src.DEFAULT_SESSION_MODE, "The kind of session a new tab opens: quick (ends with the tab) or persistent (outlives it).")
 	startCmd.Flags().BoolVar(&debug, "debug", false, "Enable debug logging.")
 	startCmd.Flags().StringVar(&startupProfile, "profile", "", "Profile to load on startup. Must exist in the config file.")
 }

@@ -56,7 +56,7 @@ type SessionHostSpec struct {
 type SessionHostSpawnOptions struct {
 	// Executable defaults to os.Executable().
 	Executable string
-	// Args defaults to {"session-host"}.
+	// Args defaults to {"session-host"}. "--id <id>" is always appended.
 	Args []string
 	// Env is the host's environment; nil means the server's own.
 	Env []string
@@ -111,6 +111,10 @@ func SpawnSessionHost(spec SessionHostSpec, opts SessionHostSpawnOptions) (*Spaw
 	if args == nil {
 		args = []string{"session-host"}
 	}
+	// The id goes in argv (it is no secret) so the startup scan can tell
+	// this host from an unrelated process that reused its pid
+	// (isSessionHostArgs).
+	args = append(append([]string(nil), args...), "--id", spec.ID)
 	timeout := opts.Timeout
 	if timeout <= 0 {
 		timeout = SESSION_HOST_START_TIMEOUT
@@ -268,6 +272,9 @@ func RunSessionHostProcess() int {
 	if !ValidSessionID(spec.ID) {
 		return fail("invalid session id %q", spec.ID)
 	}
+	if id, ok := sessionHostArgID(os.Args); ok && id != spec.ID {
+		return fail("--id %s does not match the spec's session id %s", id, spec.ID)
+	}
 	if spec.Mode != SessionQuick && spec.Mode != SessionPersistent {
 		return fail("invalid session mode %d", int(spec.Mode))
 	}
@@ -316,8 +323,15 @@ func RunSessionHostProcess() int {
 // hardenSessionHost sets up the process before it holds any terminal
 // output: no SIGHUP (from the terminal the server was started in), no core
 // dumps (the replay buffer can hold secrets), and a low memory limit.
+//
+// SIGHUP is caught and dropped rather than ignored: an ignored signal stays
+// ignored across exec, so signal.Ignore would hand SIG_IGN to the shell and
+// everything it starts, and a shell that ignores SIGHUP survives the hangup
+// that should end it when its session is killed (see localSession.Kill). A
+// caught signal is reset to its default on exec. The channel is never read;
+// Notify drops signals it can't deliver.
 func hardenSessionHost() {
-	signal.Ignore(syscall.SIGHUP)
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGHUP)
 	_ = syscall.Setrlimit(syscall.RLIMIT_CORE, &syscall.Rlimit{Cur: 0, Max: 0})
 	disableDumpable()
 	if os.Getenv("GOMEMLIMIT") == "" {

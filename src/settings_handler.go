@@ -2,6 +2,7 @@ package src
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -88,6 +89,16 @@ func (ts *TerminalServer) settingsHandler(w http.ResponseWriter, r *http.Request
 	if !ValidateShowMenubar(req.Server.ShowMenubar) {
 		Warnf("%s %s: bad request: invalid show-menubar %q", r.Method, r.URL.Path, req.Server.ShowMenubar)
 		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	// Absent means quick: a tab whose page predates the setting sends none.
+	if req.Terminal.DefaultSession == "" {
+		req.Terminal.DefaultSession = DEFAULT_SESSION_MODE
+	}
+	if !ValidateDefaultSession(string(req.Terminal.DefaultSession)) {
+		Warnf("%s %s: bad request: invalid default-session %q", r.Method, r.URL.Path, req.Terminal.DefaultSession)
+		http.Error(w, fmt.Sprintf("default-session must be %q or %q", SESSION_MODE_QUICK, SESSION_MODE_PERSISTENT), http.StatusBadRequest)
 		return
 	}
 

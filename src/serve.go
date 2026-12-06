@@ -61,6 +61,9 @@ type TerminalServer struct {
 	BackoffMu      sync.Mutex
 	WSClients      map[*websocket.Conn]*wsClient
 	WSClientsMu    sync.Mutex
+	// Sessions holds the live terminal sessions. It has its own lock, so
+	// StateMu doesn't guard it; Serve creates it unless it is already set.
+	Sessions *SessionManager
 	// StateMu guards every field above that is read or written by more than one
 	// HTTP handler after startup: Client, Theme, Profiles, Themes,
 	// InstalledThemes, AvailableThemes, DefaultTheme, ActiveTheme, and
@@ -211,6 +214,8 @@ func (ts *TerminalServer) apiRoutes() map[string]http.HandlerFunc {
 		"/edit-profile":   ts.editProfileHandler,
 		"/delete-profile": ts.deleteProfileHandler,
 		"/settings":       ts.settingsHandler,
+		"/sessions":       ts.sessionsHandler,
+		"/sessions/":      ts.sessionsHandler,
 	}
 }
 
@@ -219,8 +224,14 @@ func (ts *TerminalServer) apiRoutes() map[string]http.HandlerFunc {
 // code for every user: the page (/), the WebSocket (/ws), and the background
 // image (/background) take it as a ?token= query parameter, since an <img>,
 // CSS url(), or WebSocket can't set headers, and check it themselves; the API
-// routes take it as a header via requireToken.
+// routes take it as a header via requireToken. / and /ws also accept a
+// persistent session's own token for that session (pageTokenValid), and
+// /background any live session's token. newMux also points the session
+// manager's change notifications at the sessions broadcast.
 func (ts *TerminalServer) newMux() *http.ServeMux {
+	if ts.Sessions != nil {
+		ts.Sessions.OnChange(ts.broadcastSessions)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", ts.displayTermHandler)
 	mux.HandleFunc("/assets/", assetsHandler)
@@ -236,13 +247,28 @@ func (ts *TerminalServer) newMux() *http.ServeMux {
 // Serve wires up the HTTP mux and starts the server.
 func Serve(ts *TerminalServer, shouldOpenBrowser bool, useTLS bool) {
 	ts.WSClients = make(map[*websocket.Conn]*wsClient)
+	if ts.Sessions == nil {
+		registry, err := SessionRegistryDir()
+		if err != nil {
+			Warnf("no session registry: %v", err)
+		}
+		ts.Sessions = NewSessionManager(SessionManagerOptions{RegistryDir: registry, CommandSleep: ts.CommandSleep})
+	}
 	Debug("starting b3tty server....")
 	// Compress the embedded assets now rather than on the first request.
 	compressedAssets()
 	compressedDistAssets()
 
-	if existing, err := ReadLockFile(); err == nil && existing != nil {
+	existing, err := ReadLockFile()
+	if err == nil && existing != nil {
 		Warnf("lock file found: another b3tty instance may already be running on port %d (pid %d)", existing.Port, existing.PID)
+	}
+	// Reconnect to the sessions a previous server left running, unless
+	// another server still has them: the scan ends quick sessions.
+	if err == nil && existing != nil && existing.PID != os.Getpid() && processAlive(existing.PID) {
+		Warnf("not scanning the session registry: pid %d, from the lock file, is still running", existing.PID)
+	} else {
+		ts.Sessions.ScanRegistry()
 	}
 
 	protocol := ts.Server.URL.Scheme
@@ -287,7 +313,6 @@ func Serve(ts *TerminalServer, shouldOpenBrowser bool, useTLS bool) {
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 
-	var err error
 	serverErr := make(chan error, 1)
 	go func() {
 		Debugf("use TLS: %v", useTLS)
@@ -300,6 +325,7 @@ func Serve(ts *TerminalServer, shouldOpenBrowser bool, useTLS bool) {
 
 	select {
 	case err = <-serverErr:
+		ts.Sessions.Shutdown()
 		if removeErr := RemoveLockFile(); removeErr != nil {
 			Warnf("could not remove lock file: %v", removeErr)
 		}
@@ -310,6 +336,10 @@ func Serve(ts *TerminalServer, shouldOpenBrowser bool, useTLS bool) {
 		Infof("received signal %v, shutting down...", sig)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+		// Shutdown doesn't wait for hijacked connections (the WebSockets),
+		// so end their sessions here: quick sessions end, persistent hosts
+		// keep running.
+		ts.Sessions.Shutdown()
 		if err = httpServer.Shutdown(ctx); err != nil {
 			if removeErr := RemoveLockFile(); removeErr != nil {
 				Warnf("could not remove lock file: %v", removeErr)
