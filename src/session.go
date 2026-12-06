@@ -127,6 +127,11 @@ func newLocalSession(opts SessionOptions) (*localSession, error) {
 	if err != nil {
 		return nil, fmt.Errorf("start pty: %w", err)
 	}
+	if ptmx, err = pollablePTY(ptmx); err != nil {
+		_ = c.Process.Kill()
+		_ = c.Wait()
+		return nil, fmt.Errorf("start pty: %w", err)
+	}
 
 	s := &localSession{
 		id:       id,
@@ -212,14 +217,16 @@ func (s *localSession) AltScreen() bool {
 	return s.buf != nil && s.buf.AltScreen()
 }
 
-// Kill kills the child process, then closes the pty master. Killing the
-// process is essential, not just cosmetic: on some platforms (observed on
-// macOS) closing ptmx from one goroutine does not interrupt a concurrent
-// blocking Read() on it from another, and SetReadDeadline is not supported
-// on pty file descriptors ("file type does not support deadline"), so a
-// still-running child could leave readLoop blocked on Read() forever.
-// Killing the child closes its pty slave, which reliably unblocks a pending
-// master-side Read() with EOF.
+// Kill kills the child process, then closes the pty master. Both are
+// needed. The child may not be the only process on the terminal: /bin/sh -c
+// forks rather than execs on some systems (dash), and jobs the shell started
+// hold the slave too, so killing the child alone doesn't close the slave.
+// Closing the master hangs up the slave, which sends SIGHUP to what runs on
+// it and makes a pending master-side Read return, so readLoop ends. On Linux
+// that relies on the master being in the poller (pollablePTY): a blocking
+// Read defers Close until it returns. Elsewhere the master is blocking and
+// Close doesn't interrupt the Read (observed on macOS), but killing the
+// child, the session leader, revokes the terminal there, which does.
 func (s *localSession) Kill() error {
 	err := s.cmd.Process.Kill()
 	_ = s.ptmx.Close() // Best effort.
@@ -248,9 +255,12 @@ func (s *localSession) readLoop() {
 		n, err := s.ptmx.Read(buf)
 		Debugf("bytes read from buffer: %d", n)
 		if err != nil {
-			switch err {
-			case io.EOF:
+			switch {
+			case errors.Is(err, io.EOF):
 				Info("terminal session closed")
+			case errors.Is(err, os.ErrClosed):
+				// Kill closed the master.
+				Debug("terminal session killed")
 			default:
 				Errorf("pty read: %v", err)
 			}
