@@ -323,8 +323,15 @@ func RunSessionHostProcess() int {
 // hardenSessionHost sets up the process before it holds any terminal
 // output: no SIGHUP (from the terminal the server was started in), no core
 // dumps (the replay buffer can hold secrets), and a low memory limit.
+//
+// SIGHUP is caught and dropped rather than ignored: an ignored signal stays
+// ignored across exec, so signal.Ignore would hand SIG_IGN to the shell and
+// everything it starts, and a shell that ignores SIGHUP survives the hangup
+// that should end it when its session is killed (see localSession.Kill). A
+// caught signal is reset to its default on exec. The channel is never read;
+// Notify drops signals it can't deliver.
 func hardenSessionHost() {
-	signal.Ignore(syscall.SIGHUP)
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGHUP)
 	_ = syscall.Setrlimit(syscall.RLIMIT_CORE, &syscall.Rlimit{Cur: 0, Max: 0})
 	disableDumpable()
 	if os.Getenv("GOMEMLIMIT") == "" {

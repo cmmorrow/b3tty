@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -112,6 +113,31 @@ func TestLocalSession(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, string(replay), "before")
 		assert.Contains(t, string(replay), "while-detached")
+	})
+
+	t.Run("Kill ends the session while another process holds the terminal", func(t *testing.T) {
+		// A process that outlives the shell and ignores SIGHUP keeps the
+		// pty slave open. On Linux the master's Read then returns only if
+		// Kill really closes the master (pollablePTY).
+		s := startSession(t, SessionPersistent, `trap '' HUP; sleep 300 & echo bg=$!; wait`)
+		out := &collector{}
+		replay, err := s.Attach(out)
+		require.NoError(t, err)
+		pidRe := regexp.MustCompile(`bg=(\d+)`)
+		var bg int
+		require.Eventually(t, func() bool {
+			m := pidRe.FindStringSubmatch(string(replay) + out.String())
+			if m == nil {
+				return false
+			}
+			bg, _ = strconv.Atoi(m[1])
+			return true
+		}, 5*time.Second, 10*time.Millisecond)
+		t.Cleanup(func() { _ = syscall.Kill(bg, syscall.SIGKILL) })
+
+		require.NoError(t, s.Kill())
+		waitDone(t, s)
+		assert.NoError(t, syscall.Kill(bg, 0), "the background job still runs: only the terminal ended")
 	})
 
 	t.Run("a detached session keeps draining the pty", func(t *testing.T) {
