@@ -1,4 +1,4 @@
-package src
+package session
 
 import (
 	"errors"
@@ -13,53 +13,53 @@ import (
 	"github.com/cmmorrow/b3tty/src/profile"
 )
 
-// SESSION_SHUTDOWN_WAIT bounds how long Shutdown waits for the sessions it
+// SHUTDOWN_WAIT bounds how long Shutdown waits for the sessions it
 // ends to be removed, registry files included.
-const SESSION_SHUTDOWN_WAIT = 3 * time.Second
+const SHUTDOWN_WAIT = 3 * time.Second
 
 // The session manager is the server's in-memory table of live sessions.
 // Each one normally runs in its own session host process, reached through a
-// RemoteSession over the connection SpawnSessionHost returns. It knows
+// Remote over the connection SpawnHost returns. It knows
 // which client (WebSocket) each session is attached to, so a new attach can
 // take the session over and tell the client it displaced.
 
 var (
-	// ErrSessionNotFound is returned for an id that names no live session.
-	ErrSessionNotFound = errors.New("session not found")
+	// ErrNotFound is returned for an id that names no live session.
+	ErrNotFound = errors.New("session not found")
 	// ErrNicknameTaken is returned for a nickname another running session
 	// already has.
 	ErrNicknameTaken = errors.New("nickname is already used by a running session")
-	// ErrSessionManagerClosed is returned by Create after Shutdown.
-	ErrSessionManagerClosed = errors.New("session manager is shut down")
+	// ErrManagerClosed is returned by Create after Shutdown.
+	ErrManagerClosed = errors.New("session manager is shut down")
 )
 
-// SessionManagerOptions configures NewSessionManager. The server sets
+// ManagerOptions configures NewManager. The server sets
 // RegistryDir and CommandSleep and leaves the rest zero.
-type SessionManagerOptions struct {
+type ManagerOptions struct {
 	// RegistryDir is where each session's registry file goes
-	// (session_registry.go); "" keeps no registry, as in most tests.
+	// (registry.go); "" keeps no registry, as in most tests.
 	RegistryDir string
 	// Dial connects to a recorded host for the startup scan; nil means
-	// DialRemoteSession with SESSION_SCAN_HELLO_TIMEOUT.
-	Dial func(socket string) (*RemoteSession, HelloReplyMsg, error)
+	// DialRemote with SCAN_HELLO_TIMEOUT.
+	Dial func(socket string) (*Remote, HelloReplyMsg, error)
 	// HostProcess checks a recorded pid; nil means checkHostProcess.
-	HostProcess func(pid int, id string) hostProcessState
-	// PollInterval overrides UNREACHABLE_SESSION_POLL_INTERVAL.
+	HostProcess func(pid int, id string) HostProcessState
+	// PollInterval overrides UNREACHABLE_POLL_INTERVAL.
 	PollInterval time.Duration
-	// Spawn starts a host; nil means SpawnSessionHost with default
+	// Spawn starts a host; nil means SpawnHost with default
 	// options. Tests replace it to run hosts in-process.
-	Spawn func(SessionHostSpec) (*SpawnedHost, error)
+	Spawn func(HostSpec) (*SpawnedHost, error)
 	// SocketPath returns a new session's socket path; nil means the
-	// default placement (SessionSocketPath).
+	// default placement (SocketPath).
 	SocketPath func(id string) (string, error)
 	// CommandSleep is passed to quick sessions, which run in-process.
 	CommandSleep func(time.Duration)
 }
 
-// SessionManager tracks the server's live sessions. Its mutex guards only
+// Manager tracks the server's live sessions. Its mutex guards only
 // the map and each entry's fields and is never held across I/O.
-type SessionManager struct {
-	opts SessionManagerOptions
+type Manager struct {
+	opts ManagerOptions
 
 	mu       sync.Mutex
 	sessions map[string]*managedSession
@@ -86,15 +86,15 @@ type managedSession struct {
 	// removed is closed once watch has removed the entry and cleaned up.
 	removed chan struct{}
 
-	// Guarded by SessionManager.mu.
-	info       SessionInfo
+	// Guarded by Manager.mu.
+	info       Info
 	onTakeover func()
 }
 
-// SessionInfo describes a live session.
-type SessionInfo struct {
+// Info describes a live session.
+type Info struct {
 	ID       string
-	Mode     SessionMode
+	Mode     Mode
 	Nickname string
 	Profile  string
 	// ClientID is the attached client, or "".
@@ -110,43 +110,43 @@ type SessionInfo struct {
 	Cols, Rows uint16
 	// State is attached or detached, or for a session whose host can only
 	// be killed, not-responding or needs-old-version.
-	State SessionState
+	State State
 }
 
-// NewSessionOptions describes a session for Create.
-type NewSessionOptions struct {
-	Mode        SessionMode
+// CreateOptions describes a session for Create.
+type CreateOptions struct {
+	Mode        Mode
 	Nickname    string
 	ProfileName string
 	Profile     profile.Profile
 	Cols, Rows  uint16
 }
 
-// NewSessionManager returns an empty manager.
-func NewSessionManager(opts SessionManagerOptions) *SessionManager {
+// NewManager returns an empty manager.
+func NewManager(opts ManagerOptions) *Manager {
 	if opts.Spawn == nil {
-		opts.Spawn = func(spec SessionHostSpec) (*SpawnedHost, error) {
-			return SpawnSessionHost(spec, SessionHostSpawnOptions{})
+		opts.Spawn = func(spec HostSpec) (*SpawnedHost, error) {
+			return SpawnHost(spec, SpawnOptions{})
 		}
 	}
 	if opts.Dial == nil {
-		opts.Dial = func(socket string) (*RemoteSession, HelloReplyMsg, error) {
-			return dialRemoteSession(socket, SESSION_SCAN_HELLO_TIMEOUT)
+		opts.Dial = func(socket string) (*Remote, HelloReplyMsg, error) {
+			return dialRemoteSession(socket, SCAN_HELLO_TIMEOUT)
 		}
 	}
 	if opts.HostProcess == nil {
 		opts.HostProcess = checkHostProcess
 	}
 	if opts.PollInterval <= 0 {
-		opts.PollInterval = UNREACHABLE_SESSION_POLL_INTERVAL
+		opts.PollInterval = UNREACHABLE_POLL_INTERVAL
 	}
-	return &SessionManager{opts: opts, sessions: make(map[string]*managedSession), changed: make(chan struct{}, 1)}
+	return &Manager{opts: opts, sessions: make(map[string]*managedSession), changed: make(chan struct{}, 1)}
 }
 
 // OnChange sets f to run whenever the session list changes: a session is
 // created, adopted, renamed, attached, detached or removed. f runs on its
 // own goroutine, never under the manager's locks, so it may call List.
-func (m *SessionManager) OnChange(f func()) {
+func (m *Manager) OnChange(f func()) {
 	m.mu.Lock()
 	m.onChange = f
 	m.mu.Unlock()
@@ -165,7 +165,7 @@ func (m *SessionManager) OnChange(f func()) {
 }
 
 // notify schedules a run of the OnChange function without blocking.
-func (m *SessionManager) notify() {
+func (m *Manager) notify() {
 	select {
 	case m.changed <- struct{}{}:
 	default:
@@ -178,16 +178,16 @@ func (m *SessionManager) notify() {
 // could find the session. A quick session belongs to its tab and ends with
 // the server, so it runs in the server process, as quick sessions always
 // did, with no host and no registry file.
-func (m *SessionManager) Create(o NewSessionOptions) (SessionInfo, Session, error) {
+func (m *Manager) Create(o CreateOptions) (Info, Session, error) {
 	id, err := m.reserve(o.Nickname)
 	if err != nil {
-		return SessionInfo{}, nil, err
+		return Info{}, nil, err
 	}
-	info := SessionInfo{ID: id, Mode: o.Mode, Nickname: o.Nickname, Profile: o.ProfileName, Cols: o.Cols, Rows: o.Rows}
+	info := Info{ID: id, Mode: o.Mode, Nickname: o.Nickname, Profile: o.ProfileName, Cols: o.Cols, Rows: o.Rows}
 
 	var sess Session
-	if o.Mode == SessionQuick {
-		local, err := newLocalSession(SessionOptions{
+	if o.Mode == ModeQuick {
+		local, err := newLocalSession(LocalOptions{
 			ID:           id,
 			Mode:         o.Mode,
 			Profile:      o.Profile,
@@ -196,34 +196,34 @@ func (m *SessionManager) Create(o NewSessionOptions) (SessionInfo, Session, erro
 			CommandSleep: m.opts.CommandSleep,
 		})
 		if err != nil {
-			return SessionInfo{}, nil, err
+			return Info{}, nil, err
 		}
 		sess = local
 		info.InProcess = true
 		info.CreatedAt = time.Now()
 	} else if sess, err = m.spawn(id, o, &info); err != nil {
-		return SessionInfo{}, nil, err
+		return Info{}, nil, err
 	}
 	ms := &managedSession{sess: sess, info: info, removed: make(chan struct{})}
-	abandon := func(err error) (SessionInfo, Session, error) {
+	abandon := func(err error) (Info, Session, error) {
 		_ = sess.Kill()
-		if rs, ok := sess.(*RemoteSession); ok {
+		if rs, ok := sess.(*Remote); ok {
 			_ = rs.Close()
 		}
 		if ms.hasRecord {
 			m.removeRecord(id)
 		}
-		return SessionInfo{}, nil, err
+		return Info{}, nil, err
 	}
 
-	if o.Mode == SessionPersistent {
+	if o.Mode == ModePersistent {
 		if ms.token, err = auth.GenerateToken(auth.TOKEN_LENGTH); err != nil {
 			return abandon(fmt.Errorf("session token: %w", err))
 		}
 	}
 	if m.opts.RegistryDir != "" && !info.InProcess {
 		if err := writeSessionRecord(m.opts.RegistryDir, newSessionRecord(info, ms.token)); err != nil {
-			if o.Mode == SessionPersistent {
+			if o.Mode == ModePersistent {
 				return abandon(err)
 			}
 			logger.Warnf("session %s: %v", id, err)
@@ -248,12 +248,12 @@ func (m *SessionManager) Create(o NewSessionOptions) (SessionInfo, Session, erro
 // adopt adds a session that is already running, found by the startup
 // scan, with its registry file in place. A nickname another session
 // already has is cleared, since nicknames must be unique.
-func (m *SessionManager) adopt(sess Session, info SessionInfo, token string) error {
+func (m *Manager) adopt(sess Session, info Info, token string) error {
 	ms := &managedSession{sess: sess, token: token, hasRecord: true, removed: make(chan struct{})}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
-		return ErrSessionManagerClosed
+		return ErrManagerClosed
 	}
 	if _, dup := m.sessions[info.ID]; dup {
 		m.mu.Unlock()
@@ -267,7 +267,7 @@ func (m *SessionManager) adopt(sess Session, info SessionInfo, token string) err
 	ms.info = info
 	m.sessions[info.ID] = ms
 	m.mu.Unlock()
-	if rs, ok := sess.(*RemoteSession); ok && clash {
+	if rs, ok := sess.(*Remote); ok && clash {
 		_ = rs.Rename("")
 	}
 	go m.watch(info.ID, ms)
@@ -276,7 +276,7 @@ func (m *SessionManager) adopt(sess Session, info SessionInfo, token string) err
 }
 
 // removeRecord deletes session id's registry file, if there is a registry.
-func (m *SessionManager) removeRecord(id string) {
+func (m *Manager) removeRecord(id string) {
 	if m.opts.RegistryDir == "" {
 		return
 	}
@@ -287,11 +287,11 @@ func (m *SessionManager) removeRecord(id string) {
 
 // withState fills in info.State from its client, unless it is a kill-only
 // state.
-func withState(info SessionInfo) SessionInfo {
-	if info.State == sessionStateNone || info.State == SessionAttached || info.State == SessionDetached {
-		info.State = SessionDetached
+func withState(info Info) Info {
+	if info.State == sessionStateNone || info.State == StateAttached || info.State == StateDetached {
+		info.State = StateDetached
 		if info.ClientID != "" {
-			info.State = SessionAttached
+			info.State = StateAttached
 		}
 	}
 	return info
@@ -300,9 +300,9 @@ func withState(info SessionInfo) SessionInfo {
 // reserve checks that the manager is open and nickname is free, and
 // returns a new id no live session has. The nickname is checked again when
 // the session is added, since the spawn runs unlocked.
-func (m *SessionManager) reserve(nickname string) (string, error) {
+func (m *Manager) reserve(nickname string) (string, error) {
 	for {
-		id, err := newSessionID()
+		id, err := NewID()
 		if err != nil {
 			return "", fmt.Errorf("session id: %w", err)
 		}
@@ -319,9 +319,9 @@ func (m *SessionManager) reserve(nickname string) (string, error) {
 	}
 }
 
-func (m *SessionManager) checkAddLocked(id, nickname string) error {
+func (m *Manager) checkAddLocked(id, nickname string) error {
 	if m.closed {
-		return ErrSessionManagerClosed
+		return ErrManagerClosed
 	}
 	if nickname == "" {
 		return nil
@@ -334,8 +334,8 @@ func (m *SessionManager) checkAddLocked(id, nickname string) error {
 	return nil
 }
 
-func (m *SessionManager) spawn(id string, o NewSessionOptions, info *SessionInfo) (Session, error) {
-	spec := SessionHostSpec{
+func (m *Manager) spawn(id string, o CreateOptions, info *Info) (Session, error) {
+	spec := HostSpec{
 		ID:          id,
 		Mode:        o.Mode,
 		Nickname:    o.Nickname,
@@ -365,7 +365,7 @@ func (m *SessionManager) spawn(id string, o NewSessionOptions, info *SessionInfo
 // logged and its registry file deleted. A persistent session whose
 // connection merely dropped keeps its file, since its host may still be
 // running and the next server start can find it.
-func (m *SessionManager) watch(id string, ms *managedSession) {
+func (m *Manager) watch(id string, ms *managedSession) {
 	defer close(ms.removed)
 	sess := ms.sess
 	<-sess.Done()
@@ -380,8 +380,8 @@ func (m *SessionManager) watch(id string, ms *managedSession) {
 
 	ended := true
 	dropped := false
-	if rs, ok := sess.(*RemoteSession); ok {
-		ended = rs.gotExited()
+	if rs, ok := sess.(*Remote); ok {
+		ended = rs.GotExited()
 		dropped = !ended && !rs.wasClosed()
 	}
 	switch {
@@ -394,7 +394,7 @@ func (m *SessionManager) watch(id string, ms *managedSession) {
 		}
 		logger.Infof("session %s %q (%s) ended with exit code %s at %s",
 			id, info.Nickname, info.Mode, code, time.Now().Format(time.RFC3339))
-	case info.Mode == SessionQuick:
+	case info.Mode == ModeQuick:
 		// A quick session runs in the server and has no host to keep.
 		logger.Debugf("session %s: quick session closed", id)
 	case dropped && !closed:
@@ -411,30 +411,30 @@ func (m *SessionManager) watch(id string, ms *managedSession) {
 	}
 }
 
-func (m *SessionManager) get(id string) (*managedSession, error) {
+func (m *Manager) get(id string) (*managedSession, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	ms, ok := m.sessions[id]
 	if !ok {
-		return nil, fmt.Errorf("%w: %s", ErrSessionNotFound, id)
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
 	return ms, nil
 }
 
 // Get returns a live session and its description.
-func (m *SessionManager) Get(id string) (Session, SessionInfo, bool) {
+func (m *Manager) Get(id string) (Session, Info, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	ms, ok := m.sessions[id]
 	if !ok {
-		return nil, SessionInfo{}, false
+		return nil, Info{}, false
 	}
 	return ms.sess, withState(ms.info), true
 }
 
 // SessionToken returns persistent session id's own token, which its URL
 // carries. Quick sessions have none.
-func (m *SessionManager) SessionToken(id string) (string, bool) {
+func (m *Manager) SessionToken(id string) (string, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	ms, ok := m.sessions[id]
@@ -445,16 +445,16 @@ func (m *SessionManager) SessionToken(id string) (string, bool) {
 }
 
 // ValidSessionToken reports whether token is session id's own token,
-// compared in constant time like the run token (validateToken). An empty
+// compared in constant time like the run token (auth.ValidToken). An empty
 // token is never valid.
-func (m *SessionManager) ValidSessionToken(id, token string) bool {
+func (m *Manager) ValidSessionToken(id, token string) bool {
 	want, ok := m.SessionToken(id)
 	return ok && token != "" && auth.ValidToken(token, want)
 }
 
 // AnyValidSessionToken reports whether token is some live persistent
 // session's own token, comparing it with every one in constant time.
-func (m *SessionManager) AnyValidSessionToken(token string) bool {
+func (m *Manager) AnyValidSessionToken(token string) bool {
 	if token == "" {
 		return false
 	}
@@ -477,7 +477,7 @@ func (m *SessionManager) AnyValidSessionToken(token string) bool {
 
 // Resolve returns the id of the live session that name names: a session
 // id, or else a session's nickname.
-func (m *SessionManager) Resolve(name string) (string, bool) {
+func (m *Manager) Resolve(name string) (string, bool) {
 	if name == "" {
 		return "", false
 	}
@@ -495,7 +495,7 @@ func (m *SessionManager) Resolve(name string) (string, bool) {
 }
 
 // Resize resizes session id's pty and records its new size.
-func (m *SessionManager) Resize(id string, cols, rows uint16) error {
+func (m *Manager) Resize(id string, cols, rows uint16) error {
 	ms, err := m.get(id)
 	if err != nil {
 		return err
@@ -510,9 +510,9 @@ func (m *SessionManager) Resize(id string, cols, rows uint16) error {
 }
 
 // List describes every live session, oldest first.
-func (m *SessionManager) List() []SessionInfo {
+func (m *Manager) List() []Info {
 	m.mu.Lock()
-	list := make([]SessionInfo, 0, len(m.sessions))
+	list := make([]Info, 0, len(m.sessions))
 	for _, ms := range m.sessions {
 		list = append(list, withState(ms.info))
 	}
@@ -530,14 +530,14 @@ func (m *SessionManager) List() []SessionInfo {
 // returns the replay, as Session.Attach. A client already attached under
 // another id is taken over: it stops receiving output and its onTakeover
 // is called, so it can close its WebSocket. onTakeover may be nil.
-func (m *SessionManager) Attach(id, clientID string, w io.Writer, onTakeover func()) ([]byte, error) {
+func (m *Manager) Attach(id, clientID string, w io.Writer, onTakeover func()) ([]byte, error) {
 	replay, _, err := m.AttachScreen(id, clientID, w, onTakeover)
 	return replay, err
 }
 
 // AttachScreen is Attach that also reports whether the replay left the
 // alternate screen on, for sessions that know (false for the rest).
-func (m *SessionManager) AttachScreen(id, clientID string, w io.Writer, onTakeover func()) (replay []byte, altScreen bool, err error) {
+func (m *Manager) AttachScreen(id, clientID string, w io.Writer, onTakeover func()) (replay []byte, altScreen bool, err error) {
 	ms, err := m.get(id)
 	if err != nil {
 		return nil, false, err
@@ -565,7 +565,7 @@ func (m *SessionManager) AttachScreen(id, clientID string, w io.Writer, onTakeov
 
 // Detach detaches clientID from session id if it is still the attached
 // client; a client that was taken over detaches nothing.
-func (m *SessionManager) Detach(id, clientID string) {
+func (m *Manager) Detach(id, clientID string) {
 	ms, err := m.get(id)
 	if err != nil {
 		return
@@ -586,25 +586,25 @@ func (m *SessionManager) Detach(id, clientID string) {
 
 // Rename sets session id's nickname, which must be unique among running
 // sessions ("" clears it).
-func (m *SessionManager) Rename(id, nickname string) error {
+func (m *Manager) Rename(id, nickname string) error {
 	m.mu.Lock()
 	ms, ok := m.sessions[id]
 	if !ok {
 		m.mu.Unlock()
-		return fmt.Errorf("%w: %s", ErrSessionNotFound, id)
+		return fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
 	if _, ok := ms.sess.(*unreachableSession); ok {
 		m.mu.Unlock()
-		return fmt.Errorf("session %s: %w", id, ErrSessionKillOnly)
+		return fmt.Errorf("session %s: %w", id, ErrKillOnly)
 	}
-	if err := m.checkAddLocked(id, nickname); err != nil && !errors.Is(err, ErrSessionManagerClosed) {
+	if err := m.checkAddLocked(id, nickname); err != nil && !errors.Is(err, ErrManagerClosed) {
 		m.mu.Unlock()
 		return err
 	}
 	ms.info.Nickname = nickname
 	m.mu.Unlock()
 	defer m.notify()
-	if rs, ok := ms.sess.(*RemoteSession); ok {
+	if rs, ok := ms.sess.(*Remote); ok {
 		return rs.Rename(nickname)
 	}
 	return nil
@@ -613,7 +613,7 @@ func (m *SessionManager) Rename(id, nickname string) error {
 // Kill ends session id. Its registry file is deleted once it has ended
 // (watch): when its host reports exited, or for a kill-only session, once
 // its pid is gone.
-func (m *SessionManager) Kill(id string) error {
+func (m *Manager) Kill(id string) error {
 	ms, err := m.get(id)
 	if err != nil {
 		return err
@@ -622,7 +622,7 @@ func (m *SessionManager) Kill(id string) error {
 }
 
 // Closed reports whether Shutdown has been called.
-func (m *SessionManager) Closed() bool {
+func (m *Manager) Closed() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.closed
@@ -630,9 +630,9 @@ func (m *SessionManager) Closed() bool {
 
 // Shutdown is called when the server stops. It kills quick sessions, which
 // run in the server, and drops the connections to persistent hosts, which
-// keep running, as do kill-only ones. It waits up to SESSION_SHUTDOWN_WAIT
+// keep running, as do kill-only ones. It waits up to SHUTDOWN_WAIT
 // for the killed sessions to be removed. Create fails afterward.
-func (m *SessionManager) Shutdown() {
+func (m *Manager) Shutdown() {
 	m.mu.Lock()
 	m.closed = true
 	all := make([]*managedSession, 0, len(m.sessions))
@@ -643,8 +643,8 @@ func (m *SessionManager) Shutdown() {
 	var wait []*managedSession
 	for _, ms := range all {
 		switch s := ms.sess.(type) {
-		case *RemoteSession:
-			if ms.info.Mode == SessionQuick {
+		case *Remote:
+			if ms.info.Mode == ModeQuick {
 				_ = s.Kill()
 			}
 			_ = s.Close()
@@ -656,7 +656,7 @@ func (m *SessionManager) Shutdown() {
 			wait = append(wait, ms)
 		}
 	}
-	deadline := time.NewTimer(SESSION_SHUTDOWN_WAIT)
+	deadline := time.NewTimer(SHUTDOWN_WAIT)
 	defer deadline.Stop()
 	for _, ms := range wait {
 		select {

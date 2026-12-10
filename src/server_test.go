@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cmmorrow/b3tty/src/profile"
+	"github.com/cmmorrow/b3tty/src/session"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -98,10 +99,10 @@ func newTestTerminalServer() *TerminalServer {
 		// connection (terminalHandler) panics with "assignment to entry in
 		// nil map".
 		WSClients: make(map[*websocket.Conn]*wsClient),
-		// Hosts run in-process (spawnInProcessHost) to keep handler tests
+		// Hosts run in-process (session.SpawnInProcessHost) to keep handler tests
 		// fast under -race; one end-to-end test spawns a real host.
-		Sessions: NewSessionManager(SessionManagerOptions{
-			Spawn:        spawnInProcessHost,
+		Sessions: session.NewManager(session.ManagerOptions{
+			Spawn:        session.SpawnInProcessHost(testSocketDir),
 			CommandSleep: func(time.Duration) {},
 		}),
 	}
@@ -632,76 +633,6 @@ func TestParseResizeMessage(t *testing.T) {
 			assert.Equal(t, tt.expectedOK, ok, "ok flag mismatch")
 			assert.Equal(t, tt.expectedCols, cols, "cols mismatch")
 			assert.Equal(t, tt.expectedRows, rows, "rows mismatch")
-		})
-	}
-}
-
-// ---------------------------------------------------------------------------
-// formatCommand
-// ---------------------------------------------------------------------------
-
-func TestFormatCommand(t *testing.T) {
-	tests := []struct {
-		name     string
-		input    string
-		expected []byte
-	}{
-		{
-			name:     "plain command gets newline appended",
-			input:    "ls -la",
-			expected: []byte("ls -la\n"),
-		},
-		{
-			name:     "leading whitespace is trimmed",
-			input:    "   ls -la",
-			expected: []byte("ls -la\n"),
-		},
-		{
-			name:     "trailing whitespace is trimmed",
-			input:    "ls -la   ",
-			expected: []byte("ls -la\n"),
-		},
-		{
-			name:     "surrounding whitespace is trimmed",
-			input:    "  ls -la  ",
-			expected: []byte("ls -la\n"),
-		},
-		{
-			name:     "empty string becomes a bare newline",
-			input:    "",
-			expected: []byte("\n"),
-		},
-		{
-			name:     "whitespace-only string becomes a bare newline",
-			input:    "   ",
-			expected: []byte("\n"),
-		},
-		{
-			name:     "command with internal spaces preserved",
-			input:    "echo hello world",
-			expected: []byte("echo hello world\n"),
-		},
-		{
-			name:     "tabs are trimmed from edges but internal ones preserved",
-			input:    "\techo\thello\t",
-			expected: []byte("echo\thello\n"),
-		},
-		{
-			name:     "command with special shell characters",
-			input:    "grep -r 'pattern' ./src",
-			expected: []byte("grep -r 'pattern' ./src\n"),
-		},
-		{
-			name:     "single character command",
-			input:    "q",
-			expected: []byte("q\n"),
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := formatCommand(tt.input)
-			assert.Equal(t, tt.expected, result)
 		})
 	}
 }

@@ -1,8 +1,7 @@
-package src
+package session
 
 import (
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,79 +14,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// spawnInProcessHost is a SessionManagerOptions.Spawn that serves the
-// session with ServeSessionHost in this process instead of starting a
-// host process. The manager talks to it exactly as to a real host: over
-// an owner socketpair and a Unix socket.
-func spawnInProcessHost(spec SessionHostSpec) (*SpawnedHost, error) {
-	if spec.Socket == "" {
-		spec.Socket = filepath.Join(testSocketDir, spec.ID+".sock")
-	}
-	ln, err := listenSessionSocket(spec.Socket)
-	if err != nil {
-		return nil, err
-	}
-	sess, err := newLocalSession(SessionOptions{
-		ID:           spec.ID,
-		Mode:         spec.Mode,
-		Profile:      spec.Profile,
-		Env:          spec.Env,
-		Cols:         spec.Cols,
-		Rows:         spec.Rows,
-		CommandSleep: func(time.Duration) {},
-	})
-	if err != nil {
-		_ = ln.Close()
-		return nil, err
-	}
-	oursFile, theirsFile, err := socketPair()
-	if err != nil {
-		_ = sess.Kill()
-		_ = ln.Close()
-		return nil, err
-	}
-	ours, err1 := net.FileConn(oursFile)
-	theirs, err2 := net.FileConn(theirsFile)
-	_ = oursFile.Close()
-	_ = theirsFile.Close()
-	if err := errors.Join(err1, err2); err != nil {
-		_ = sess.Kill()
-		_ = ln.Close()
-		return nil, err
-	}
-	exited := make(chan struct{})
-	go func() {
-		_ = ServeSessionHost(ln, sess, SessionHostConfig{
-			Mode:      spec.Mode,
-			Nickname:  spec.Nickname,
-			Profile:   spec.ProfileName,
-			PID:       os.Getpid(),
-			Cols:      spec.Cols,
-			Rows:      spec.Rows,
-			CreatedAt: time.Now(),
-			Owner:     theirs,
-		})
-		close(exited)
-	}()
-	_ = ours.SetDeadline(time.Now().Add(hostWait))
-	hello, err := hostHandshake(ours)
-	if err != nil {
-		_ = sess.Kill()
-		_ = ours.Close()
-		return nil, err
-	}
-	_ = ours.SetDeadline(time.Time{})
-	return &SpawnedHost{ID: spec.ID, Socket: spec.Socket, PID: os.Getpid(), Conn: ours, Hello: hello, Exited: exited}, nil
-}
-
-// realHostSpawner returns a SessionManagerOptions.Spawn that starts real
+// realHostSpawner returns a ManagerOptions.Spawn that starts real
 // host processes: the test binary, which TestMain turns into one.
-func realHostSpawner(t *testing.T) func(SessionHostSpec) (*SpawnedHost, error) {
+func realHostSpawner(t *testing.T) func(HostSpec) (*SpawnedHost, error) {
 	t.Helper()
 	exe, err := os.Executable()
 	require.NoError(t, err)
-	return func(spec SessionHostSpec) (*SpawnedHost, error) {
-		return SpawnSessionHost(spec, SessionHostSpawnOptions{
+	return func(spec HostSpec) (*SpawnedHost, error) {
+		return SpawnHost(spec, SpawnOptions{
 			Executable: exe,
 			Env:        append(os.Environ(), testSessionHostEnv+"=1"),
 		})
@@ -96,10 +30,10 @@ func realHostSpawner(t *testing.T) func(SessionHostSpec) (*SpawnedHost, error) {
 
 // newTestManager returns a manager whose sockets go in a temp directory,
 // shut down when the test ends.
-func newTestManager(t *testing.T, spawn func(SessionHostSpec) (*SpawnedHost, error)) *SessionManager {
+func newTestManager(t *testing.T, spawn func(HostSpec) (*SpawnedHost, error)) *Manager {
 	t.Helper()
 	dir := shortTempDir(t)
-	m := NewSessionManager(SessionManagerOptions{
+	m := NewManager(ManagerOptions{
 		Spawn:        spawn,
 		SocketPath:   func(id string) (string, error) { return filepath.Join(dir, id+".sock"), nil },
 		CommandSleep: func(time.Duration) {},
@@ -108,8 +42,8 @@ func newTestManager(t *testing.T, spawn func(SessionHostSpec) (*SpawnedHost, err
 	return m
 }
 
-func catSession(mode SessionMode, nickname string) NewSessionOptions {
-	return NewSessionOptions{Mode: mode, Nickname: nickname, ProfileName: "default", Profile: profile.Profile{Shell: "cat"}, Cols: 80, Rows: 24}
+func catSession(mode Mode, nickname string) CreateOptions {
+	return CreateOptions{Mode: mode, Nickname: nickname, ProfileName: "default", Profile: profile.Profile{Shell: "cat"}, Cols: 80, Rows: 24}
 }
 
 // processGone reports whether pid no longer exists (it has exited and been
@@ -118,7 +52,7 @@ func processGone(pid int) bool {
 	return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }
 
-func waitRemoved(t *testing.T, m *SessionManager, id string) {
+func waitRemoved(t *testing.T, m *Manager, id string) {
 	t.Helper()
 	require.Eventually(t, func() bool {
 		_, _, ok := m.Get(id)
@@ -129,10 +63,10 @@ func waitRemoved(t *testing.T, m *SessionManager, id string) {
 func TestSessionManager(t *testing.T) {
 	t.Run("creates a quick session in the server and relays input and output", func(t *testing.T) {
 		m := newTestManager(t, spawnInProcessHost)
-		info, sess, err := m.Create(catSession(SessionQuick, ""))
+		info, sess, err := m.Create(catSession(ModeQuick, ""))
 		require.NoError(t, err)
-		assert.True(t, ValidSessionID(info.ID))
-		assert.Equal(t, SessionQuick, info.Mode)
+		assert.True(t, ValidID(info.ID))
+		assert.Equal(t, ModeQuick, info.Mode)
 		assert.True(t, info.InProcess)
 		assert.IsType(t, &localSession{}, sess)
 		got, gotInfo, ok := m.Get(info.ID)
@@ -158,9 +92,9 @@ func TestSessionManager(t *testing.T) {
 
 	t.Run("creates a persistent session that keeps its output for re-attach", func(t *testing.T) {
 		m := newTestManager(t, spawnInProcessHost)
-		info, sess, err := m.Create(catSession(SessionPersistent, "keep"))
+		info, sess, err := m.Create(catSession(ModePersistent, "keep"))
 		require.NoError(t, err)
-		assert.Equal(t, SessionPersistent, info.Mode)
+		assert.Equal(t, ModePersistent, info.Mode)
 		assert.Equal(t, "keep", info.Nickname)
 
 		var first collector
@@ -179,7 +113,7 @@ func TestSessionManager(t *testing.T) {
 
 	t.Run("a new attach takes over and notifies the displaced client", func(t *testing.T) {
 		m := newTestManager(t, spawnInProcessHost)
-		info, sess, err := m.Create(catSession(SessionPersistent, ""))
+		info, sess, err := m.Create(catSession(ModePersistent, ""))
 		require.NoError(t, err)
 
 		var a, b collector
@@ -210,7 +144,7 @@ func TestSessionManager(t *testing.T) {
 
 	t.Run("a session is removed when its shell exits", func(t *testing.T) {
 		m := newTestManager(t, spawnInProcessHost)
-		info, sess, err := m.Create(NewSessionOptions{Mode: SessionQuick, Profile: profile.Profile{Shell: "/bin/sh"}, Cols: 80, Rows: 24})
+		info, sess, err := m.Create(CreateOptions{Mode: ModeQuick, Profile: profile.Profile{Shell: "/bin/sh"}, Cols: 80, Rows: 24})
 		require.NoError(t, err)
 		_, err = m.Attach(info.ID, "tab", &collector{}, nil)
 		require.NoError(t, err)
@@ -222,21 +156,21 @@ func TestSessionManager(t *testing.T) {
 
 	t.Run("nicknames are unique among running sessions", func(t *testing.T) {
 		m := newTestManager(t, spawnInProcessHost)
-		first, _, err := m.Create(catSession(SessionPersistent, "work"))
+		first, _, err := m.Create(catSession(ModePersistent, "work"))
 		require.NoError(t, err)
-		_, _, err = m.Create(catSession(SessionPersistent, "work"))
+		_, _, err = m.Create(catSession(ModePersistent, "work"))
 		assert.ErrorIs(t, err, ErrNicknameTaken)
 
-		second, _, err := m.Create(catSession(SessionPersistent, ""))
+		second, _, err := m.Create(catSession(ModePersistent, ""))
 		require.NoError(t, err)
-		_, _, err = m.Create(catSession(SessionQuick, ""))
+		_, _, err = m.Create(catSession(ModeQuick, ""))
 		require.NoError(t, err, "an empty nickname is never taken")
 		assert.ErrorIs(t, m.Rename(second.ID, "work"), ErrNicknameTaken)
 		require.NoError(t, m.Rename(second.ID, "play"))
 		_, info, _ := m.Get(second.ID)
 		assert.Equal(t, "play", info.Nickname)
 		require.NoError(t, m.Rename(first.ID, "work"), "keeping its own nickname is fine")
-		assert.ErrorIs(t, m.Rename("ffffffff", "x"), ErrSessionNotFound)
+		assert.ErrorIs(t, m.Rename("ffffffff", "x"), ErrNotFound)
 
 		// The host learns the new nickname.
 		c := dialHost(t, info.Socket)
@@ -245,17 +179,17 @@ func TestSessionManager(t *testing.T) {
 		// An ended session's nickname can be reused.
 		require.NoError(t, m.Kill(first.ID))
 		waitRemoved(t, m, first.ID)
-		_, _, err = m.Create(catSession(SessionPersistent, "work"))
+		_, _, err = m.Create(catSession(ModePersistent, "work"))
 		require.NoError(t, err)
 	})
 
 	t.Run("a quick session never spawns a host", func(t *testing.T) {
 		spawned := false
-		m := newTestManager(t, func(SessionHostSpec) (*SpawnedHost, error) {
+		m := newTestManager(t, func(HostSpec) (*SpawnedHost, error) {
 			spawned = true
 			return nil, errors.New("exec failed")
 		})
-		info, sess, err := m.Create(catSession(SessionQuick, ""))
+		info, sess, err := m.Create(catSession(ModeQuick, ""))
 		require.NoError(t, err)
 		assert.False(t, spawned)
 		assert.True(t, info.InProcess)
@@ -267,10 +201,10 @@ func TestSessionManager(t *testing.T) {
 	})
 
 	t.Run("a persistent session's spawn failure is an error, not a fallback", func(t *testing.T) {
-		m := newTestManager(t, func(SessionHostSpec) (*SpawnedHost, error) {
+		m := newTestManager(t, func(HostSpec) (*SpawnedHost, error) {
 			return nil, errors.New("exec failed")
 		})
-		_, _, err := m.Create(catSession(SessionPersistent, ""))
+		_, _, err := m.Create(catSession(ModePersistent, ""))
 		assert.ErrorContains(t, err, "exec failed")
 		assert.Empty(t, m.List())
 	})
@@ -278,15 +212,15 @@ func TestSessionManager(t *testing.T) {
 	t.Run("Create fails after Shutdown", func(t *testing.T) {
 		m := newTestManager(t, spawnInProcessHost)
 		m.Shutdown()
-		_, _, err := m.Create(catSession(SessionQuick, ""))
-		assert.ErrorIs(t, err, ErrSessionManagerClosed)
+		_, _, err := m.Create(catSession(ModeQuick, ""))
+		assert.ErrorIs(t, err, ErrManagerClosed)
 	})
 
 	t.Run("unknown ids", func(t *testing.T) {
 		m := newTestManager(t, spawnInProcessHost)
 		_, err := m.Attach("ffffffff", "tab", &collector{}, nil)
-		assert.ErrorIs(t, err, ErrSessionNotFound)
-		assert.ErrorIs(t, m.Kill("ffffffff"), ErrSessionNotFound)
+		assert.ErrorIs(t, err, ErrNotFound)
+		assert.ErrorIs(t, m.Kill("ffffffff"), ErrNotFound)
 		m.Detach("ffffffff", "tab") // no panic
 	})
 }
@@ -296,9 +230,9 @@ func TestSessionManager(t *testing.T) {
 // server, and leaves persistent hosts running.
 func TestSessionManagerRealHosts(t *testing.T) {
 	m := newTestManager(t, realHostSpawner(t))
-	_, quick, err := m.Create(catSession(SessionQuick, ""))
+	_, quick, err := m.Create(catSession(ModeQuick, ""))
 	require.NoError(t, err)
-	persistent, _, err := m.Create(catSession(SessionPersistent, "survivor"))
+	persistent, _, err := m.Create(catSession(ModePersistent, "survivor"))
 	require.NoError(t, err)
 	assert.NotEqual(t, os.Getpid(), persistent.PID)
 	assert.False(t, processGone(persistent.PID))
@@ -312,7 +246,7 @@ func TestSessionManagerRealHosts(t *testing.T) {
 	}
 
 	// The persistent host keeps running and can be re-connected.
-	rs, hello, err := DialRemoteSession(persistent.Socket)
+	rs, hello, err := DialRemote(persistent.Socket)
 	require.NoError(t, err)
 	assert.Equal(t, persistent.ID, hello.ID)
 	assert.Equal(t, "survivor", hello.Nickname)
@@ -324,4 +258,105 @@ func TestSessionManagerRealHosts(t *testing.T) {
 		t.Fatal("persistent session did not end on kill")
 	}
 	require.Eventually(t, func() bool { return processGone(persistent.PID) }, hostWait, 10*time.Millisecond)
+}
+
+// keepHostKillable holds a second connection to the in-process host on
+// socket and kills the session through it when the test ends, for tests
+// in which the manager drops the host and removes its socket.
+func keepHostKillable(t *testing.T, socket string) {
+	t.Helper()
+	rs, _, err := DialRemote(socket)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = rs.Kill()
+		select {
+		case <-rs.Done():
+		case <-time.After(hostWait):
+		}
+		_ = rs.Close()
+	})
+}
+
+func TestSessionManagerConnectionDrop(t *testing.T) {
+	t.Run("reconnects to a host that is still running", func(t *testing.T) {
+		dir := shortTempDir(t)
+		m := newRegistryManager(t, dir, ManagerOptions{})
+		info, sess, err := m.Create(catSession(ModePersistent, "kept"))
+		require.NoError(t, err)
+		token, _ := m.SessionToken(info.ID)
+
+		logged := captureLog(func() {
+			require.NoError(t, sess.(*Remote).DropConnection())
+			require.Eventually(t, func() bool {
+				cur, _, ok := m.Get(info.ID)
+				return ok && cur != sess
+			}, hostWait, 10*time.Millisecond, "the session is back in the list")
+		})
+		assert.Contains(t, logged, "reconnected to its host")
+		assert.True(t, recordExists(dir, info.ID))
+		_, got, _ := m.Get(info.ID)
+		assert.Equal(t, "kept", got.Nickname)
+		assert.Equal(t, StateDetached, got.State)
+		assert.True(t, m.ValidSessionToken(info.ID, token), "it keeps its token")
+
+		var out collector
+		_, err = m.Attach(info.ID, "c", &out, nil)
+		require.NoError(t, err)
+		cur, _, _ := m.Get(info.ID)
+		_, err = cur.Write([]byte("again\n"))
+		require.NoError(t, err)
+		require.Eventually(t, func() bool { return strings.Contains(out.String(), "again") }, hostWait, 5*time.Millisecond)
+	})
+
+	t.Run("lists a host that is alive but doesn't answer as not responding", func(t *testing.T) {
+		dir := shortTempDir(t)
+		alive := make(chan struct{})
+		m := newRegistryManager(t, dir, ManagerOptions{
+			Dial: func(string) (*Remote, HelloReplyMsg, error) {
+				return nil, HelloReplyMsg{}, errors.New("no answer")
+			},
+			HostProcess: hostWhileRunning(alive),
+		})
+		info, sess, err := m.Create(catSession(ModePersistent, "hung"))
+		require.NoError(t, err)
+		t.Cleanup(func() { killHostAt(info.Socket) })
+
+		require.NoError(t, sess.(*Remote).DropConnection())
+		require.Eventually(t, func() bool {
+			_, got, ok := m.Get(info.ID)
+			return ok && got.State == StateNotResponding
+		}, hostWait, 10*time.Millisecond, "it stays listed, kill only")
+		assert.True(t, recordExists(dir, info.ID))
+
+		// The in-process host's pid is this test's: let it go rather than
+		// signalling it.
+		close(alive)
+		waitRemoved(t, m, info.ID)
+	})
+
+	t.Run("a host that is gone ends the session", func(t *testing.T) {
+		dir := shortTempDir(t)
+		m := newRegistryManager(t, dir, ManagerOptions{
+			Dial: func(string) (*Remote, HelloReplyMsg, error) {
+				return nil, HelloReplyMsg{}, errors.New("refused")
+			},
+			HostProcess: func(int, string) HostProcessState { return HostProcessGone },
+		})
+		info, sess, err := m.Create(catSession(ModePersistent, ""))
+		require.NoError(t, err)
+		keepHostKillable(t, info.Socket)
+		logged := captureLog(func() {
+			require.NoError(t, sess.(*Remote).DropConnection())
+			waitRecordGone(t, dir, info.ID)
+		})
+		assert.Contains(t, logged, "ended with exit code unknown")
+		_, _, ok := m.Get(info.ID)
+		assert.False(t, ok)
+	})
+}
+
+// spawnInProcessHost is a ManagerOptions.Spawn that serves sessions in this
+// process, with their sockets in testSocketDir.
+func spawnInProcessHost(spec HostSpec) (*SpawnedHost, error) {
+	return SpawnInProcessHost(testSocketDir)(spec)
 }

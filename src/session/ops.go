@@ -1,4 +1,4 @@
-package src
+package session
 
 import (
 	"errors"
@@ -13,22 +13,22 @@ import (
 
 // Session operations shared by the server and `b3tty session`. With a
 // server running, the CLI goes through the session API, whose DELETE
-// /sessions/<name>?wait=1 ends in SessionManager.KillAndWait. With none, it
-// works on the registry directly (ListRegistrySessions,
-// KillRegistrySession), judging each recorded host the way the startup
-// scan does (session_scan.go) but changing nothing except the session it
+// /sessions/<name>?wait=1 ends in Manager.KillAndWait. With none, it
+// works on the registry directly (ListRegistry,
+// KillFromRegistry), judging each recorded host the way the startup
+// scan does (scan.go) but changing nothing except the session it
 // is told to kill: listing deletes no files and kills no hosts.
 
-// SESSION_KILL_WAIT bounds how long a kill waits for the session to end.
-const SESSION_KILL_WAIT = 5 * time.Second
+// KILL_WAIT bounds how long a kill waits for the session to end.
+const KILL_WAIT = 5 * time.Second
 
-// SESSION_TERM_GRACE is how long a host signalled with SIGTERM gets to
+// TERM_GRACE is how long a host signalled with SIGTERM gets to
 // exit before it is sent SIGKILL.
-const SESSION_TERM_GRACE = 2 * time.Second
+const TERM_GRACE = 2 * time.Second
 
-// SessionEnded is the outcome of killing a session: the API's answer to
-// DELETE /sessions/<name>?wait=1, and what KillRegistrySession returns.
-type SessionEnded struct {
+// Ended is the outcome of killing a session: the API's answer to
+// DELETE /sessions/<name>?wait=1, and what KillFromRegistry returns.
+type Ended struct {
 	ID       string `json:"id"`
 	Nickname string `json:"nickname"`
 	// Ended is false when the session was told to end but hadn't by the
@@ -44,13 +44,13 @@ type SessionEnded struct {
 
 // KillAndWait kills session id, as Kill, and waits up to timeout for it
 // to be removed, so the caller can report its exit code.
-func (m *SessionManager) KillAndWait(id string, timeout time.Duration) (SessionEnded, error) {
+func (m *Manager) KillAndWait(id string, timeout time.Duration) (Ended, error) {
 	ms, err := m.get(id)
 	if err != nil {
-		return SessionEnded{}, err
+		return Ended{}, err
 	}
 	m.mu.Lock()
-	res := SessionEnded{ID: id, Nickname: ms.info.Nickname}
+	res := Ended{ID: id, Nickname: ms.info.Nickname}
 	m.mu.Unlock()
 	if err := ms.sess.Kill(); err != nil {
 		return res, err
@@ -63,8 +63,8 @@ func (m *SessionManager) KillAndWait(id string, timeout time.Duration) (SessionE
 		return res, nil
 	}
 	switch s := ms.sess.(type) {
-	case *RemoteSession:
-		if s.gotExited() {
+	case *Remote:
+		if s.GotExited() {
 			code := s.ExitCode()
 			res.ExitCode = &code
 		} else if _, _, listed := m.Get(id); listed {
@@ -92,22 +92,22 @@ const (
 
 // registryEntry is one registry file and what probing its host found.
 type registryEntry struct {
-	rec    SessionRecord
+	rec    Record
 	status hostStatus
 	hello  HelloReplyMsg
 	pid    int
 	err    error // why the hello failed, for hostOldVersion and worse
 	// live is a live host's open connection, when probe was asked to keep
 	// it.
-	live *RemoteSession
+	live *Remote
 }
 
 // registryOps is the registry-side session operations, with the
 // dependencies tests replace.
 type registryOps struct {
 	dir         string
-	dial        func(socket string) (*RemoteSession, HelloReplyMsg, error)
-	hostProcess func(pid int, id string) hostProcessState
+	dial        func(socket string) (*Remote, HelloReplyMsg, error)
+	hostProcess func(pid int, id string) HostProcessState
 	signal      func(pid int, sig syscall.Signal) error
 	poll        time.Duration
 	killWait    time.Duration
@@ -117,33 +117,33 @@ type registryOps struct {
 func newRegistryOps(dir string) registryOps {
 	return registryOps{
 		dir: dir,
-		dial: func(socket string) (*RemoteSession, HelloReplyMsg, error) {
-			return dialRemoteSession(socket, SESSION_SCAN_HELLO_TIMEOUT)
+		dial: func(socket string) (*Remote, HelloReplyMsg, error) {
+			return dialRemoteSession(socket, SCAN_HELLO_TIMEOUT)
 		},
 		hostProcess: checkHostProcess,
 		signal:      syscall.Kill,
 		poll:        50 * time.Millisecond,
-		killWait:    SESSION_KILL_WAIT,
-		termGrace:   SESSION_TERM_GRACE,
+		killWait:    KILL_WAIT,
+		termGrace:   TERM_GRACE,
 	}
 }
 
-// ListRegistrySessions describes the sessions in registry directory dir
+// ListRegistry describes the sessions in registry directory dir
 // for when no server is running, oldest first, with the states a server
 // would list them in. Hosts that are gone are left out, as a server's
 // startup scan would drop them; their files are left for the next server
-// start or KillRegistrySession. Files that can't be read are reported in
+// start or KillFromRegistry. Files that can't be read are reported in
 // skipped and left in place.
-func ListRegistrySessions(dir string) (list []SessionJSON, skipped []error, err error) {
+func ListRegistry(dir string) (list []JSON, skipped []error, err error) {
 	return newRegistryOps(dir).list()
 }
 
-func (o registryOps) list() ([]SessionJSON, []error, error) {
+func (o registryOps) list() ([]JSON, []error, error) {
 	recs, skipped, err := o.records()
 	if err != nil {
 		return nil, nil, err
 	}
-	list := make([]SessionJSON, 0, len(recs))
+	list := make([]JSON, 0, len(recs))
 	for _, rec := range recs {
 		e := o.probe(rec, false)
 		if e.status == hostGone {
@@ -161,7 +161,7 @@ func (o registryOps) list() ([]SessionJSON, []error, error) {
 }
 
 // records reads every registry file in the directory, sorted by id.
-func (o registryOps) records() ([]SessionRecord, []error, error) {
+func (o registryOps) records() ([]Record, []error, error) {
 	entries, err := os.ReadDir(o.dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -169,7 +169,7 @@ func (o registryOps) records() ([]SessionRecord, []error, error) {
 		}
 		return nil, nil, err
 	}
-	var recs []SessionRecord
+	var recs []Record
 	var skipped []error
 	for _, e := range entries {
 		name := e.Name()
@@ -190,7 +190,7 @@ func (o registryOps) records() ([]SessionRecord, []error, error) {
 // probe says hello to rec's host and, if that fails, checks its pid, as
 // the startup scan does. With keep, a live host's connection is returned
 // open in the entry's session; otherwise it is closed.
-func (o registryOps) probe(rec SessionRecord, keep bool) (e registryEntry) {
+func (o registryOps) probe(rec Record, keep bool) (e registryEntry) {
 	e = registryEntry{rec: rec, pid: rec.PID}
 	rs, hello, err := o.dial(rec.Socket)
 	if err == nil && hello.ID != rec.ID {
@@ -214,7 +214,7 @@ func (o registryOps) probe(rec SessionRecord, keep bool) (e registryEntry) {
 		}
 		return e
 	}
-	if o.hostProcess(rec.PID, rec.ID) == hostProcessHost {
+	if o.hostProcess(rec.PID, rec.ID) == HostProcessHost {
 		e.status = hostNotResponding
 	} else {
 		e.status = hostGone
@@ -223,8 +223,8 @@ func (o registryOps) probe(rec SessionRecord, keep bool) (e registryEntry) {
 }
 
 // summary describes the entry as the session API would.
-func (e registryEntry) summary() SessionJSON {
-	s := SessionJSON{ID: e.rec.ID, Mode: e.rec.Mode, Created: time.Unix(e.rec.CreatedAt, 0).UTC()}
+func (e registryEntry) summary() JSON {
+	s := JSON{ID: e.rec.ID, Mode: e.rec.Mode, Created: time.Unix(e.rec.CreatedAt, 0).UTC()}
 	switch e.status {
 	case hostLive:
 		h := e.hello
@@ -233,46 +233,46 @@ func (e registryEntry) summary() SessionJSON {
 		if !h.CreatedAt.IsZero() {
 			s.Created = h.CreatedAt.UTC()
 		}
-		s.State = SessionDetached
+		s.State = StateDetached
 		if h.Attached {
-			s.State = SessionAttached
+			s.State = StateAttached
 		}
 	case hostOldVersion:
 		s.Nickname, s.Profile = e.hello.Nickname, e.hello.Profile
 		if !e.hello.CreatedAt.IsZero() {
 			s.Created = e.hello.CreatedAt.UTC()
 		}
-		s.State = SessionOldHost
+		s.State = StateOldHost
 	default:
-		s.State = SessionNotResp
+		s.State = StateNotResponding
 	}
 	return s
 }
 
-// KillRegistrySession ends the session that name (an id, or else a live
+// KillFromRegistry ends the session that name (an id, or else a live
 // session's nickname) names in registry directory dir, for when no server
 // is running, and deletes its registry file and socket:
 //
 //   - a host that answers is sent kill, and its exit code is reported;
 //   - one that speaks another protocol version, or doesn't answer but
 //     whose pid is still its host, is sent SIGTERM, then SIGKILL after
-//     SESSION_TERM_GRACE; no exit code can be learned;
+//     TERM_GRACE; no exit code can be learned;
 //   - one that is already gone only has its files removed.
 //
 // A pid is signalled only while checkHostProcess confirms it is this
 // session's host. A name that matches no session fails with
-// ErrSessionNotFound.
-func KillRegistrySession(dir, name string) (SessionEnded, error) {
+// ErrNotFound.
+func KillFromRegistry(dir, name string) (Ended, error) {
 	return newRegistryOps(dir).kill(name)
 }
 
-func (o registryOps) kill(name string) (SessionEnded, error) {
+func (o registryOps) kill(name string) (Ended, error) {
 	rec, err := o.resolve(name)
 	if err != nil {
-		return SessionEnded{}, err
+		return Ended{}, err
 	}
 	e := o.probe(rec, true)
-	res := SessionEnded{ID: rec.ID, Nickname: e.hello.Nickname}
+	res := Ended{ID: rec.ID, Nickname: e.hello.Nickname}
 	switch e.status {
 	case hostLive:
 		rs := e.live
@@ -285,7 +285,7 @@ func (o registryOps) kill(name string) (SessionEnded, error) {
 		t.Stop()
 		_ = rs.Close()
 		<-rs.Done()
-		if rs.gotExited() {
+		if rs.GotExited() {
 			code := rs.ExitCode()
 			res.ExitCode = &code
 			// The host removes its own socket as it exits; wait for it to
@@ -315,22 +315,22 @@ func (o registryOps) kill(name string) (SessionEnded, error) {
 
 // resolve finds the registry file name names: a session id with a
 // registry file, or else a live host's nickname.
-func (o registryOps) resolve(name string) (SessionRecord, error) {
+func (o registryOps) resolve(name string) (Record, error) {
 	if name == "" {
-		return SessionRecord{}, fmt.Errorf("%w: no name given", ErrSessionNotFound)
+		return Record{}, fmt.Errorf("%w: no name given", ErrNotFound)
 	}
-	if ValidSessionID(name) {
+	if ValidID(name) {
 		rec, err := readSessionRecord(sessionRecordPath(o.dir, name))
 		if err == nil {
 			return rec, nil
 		}
 		if !errors.Is(err, os.ErrNotExist) {
-			return SessionRecord{}, err
+			return Record{}, err
 		}
 	}
 	recs, _, err := o.records()
 	if err != nil {
-		return SessionRecord{}, err
+		return Record{}, err
 	}
 	unnamed := 0
 	for _, rec := range recs {
@@ -344,9 +344,9 @@ func (o registryOps) resolve(name string) (SessionRecord, error) {
 	}
 	if unnamed > 0 {
 		// Only a host knows its nickname.
-		return SessionRecord{}, fmt.Errorf("%w: no session is named %q (a session that is not responding can only be named by its id)", ErrSessionNotFound, name)
+		return Record{}, fmt.Errorf("%w: no session is named %q (a session that is not responding can only be named by its id)", ErrNotFound, name)
 	}
-	return SessionRecord{}, fmt.Errorf("%w: no session is named %q", ErrSessionNotFound, name)
+	return Record{}, fmt.Errorf("%w: no session is named %q", ErrNotFound, name)
 }
 
 // terminate ends host pid of session id by signal: SIGTERM, then SIGKILL
@@ -358,7 +358,7 @@ func (o registryOps) terminate(pid int, id string) error {
 		sig  syscall.Signal
 		wait time.Duration
 	}{{syscall.SIGTERM, o.termGrace}, {syscall.SIGKILL, o.killWait}} {
-		if o.hostProcess(pid, id) != hostProcessHost {
+		if o.hostProcess(pid, id) != HostProcessHost {
 			return nil
 		}
 		if err := o.signal(pid, step.sig); err != nil && !errors.Is(err, syscall.ESRCH) {
@@ -375,7 +375,7 @@ func (o registryOps) terminate(pid int, id string) error {
 func (o registryOps) waitGone(pid int, id string, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for {
-		if o.hostProcess(pid, id) != hostProcessHost {
+		if o.hostProcess(pid, id) != HostProcessHost {
 			return true
 		}
 		if time.Now().After(deadline) {

@@ -1,6 +1,9 @@
-package src
+package session
 
 import "bytes"
+
+// DEFAULT_REPLAY_BUFFER_SIZE caps a persistent session's replay buffer, in bytes.
+const DEFAULT_REPLAY_BUFFER_SIZE = 1 << 20
 
 // escState is a state of escParser.
 type escState uint8

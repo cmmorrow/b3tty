@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/cmmorrow/b3tty/src/profile"
+	"github.com/cmmorrow/b3tty/src/session"
 	"gopkg.in/yaml.v3"
 )
 
@@ -82,6 +83,16 @@ func resolveConfigPath(configPath string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(home, DOT_CONFIG_PATH, B3TTY_CONFIG_PATH, CONFIG_FILE_NAME), nil
+}
+
+// SessionRegistryDir is the default session registry directory,
+// ~/.config/b3tty/sessions. It is not created.
+func SessionRegistryDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, DOT_CONFIG_PATH, B3TTY_CONFIG_PATH, session.DIR_NAME), nil
 }
 
 // loadConfigMap reads and parses the YAML config file at path into a generic

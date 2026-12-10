@@ -8,12 +8,13 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/cmmorrow/b3tty/src/auth"
 	"github.com/cmmorrow/b3tty/src/profile"
+	"github.com/cmmorrow/b3tty/src/session"
+	"github.com/cmmorrow/b3tty/src/session/sessiontest"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -30,15 +31,25 @@ type sessionTestServer struct {
 	base string // http://host:port
 }
 
-func newSessionTestServer(t *testing.T) *sessionTestServer {
+// newSessionTestServer starts the server. withOpts, if given, change its
+// manager's options before the manager is made.
+func newSessionTestServer(t *testing.T, withOpts ...func(*session.ManagerOptions)) *sessionTestServer {
 	t.Helper()
 	ts := newCatTestServer()
+	if len(withOpts) > 0 {
+		ts.Sessions.Shutdown()
+		opts := session.ManagerOptions{Spawn: session.SpawnInProcessHost(testSocketDir), CommandSleep: func(time.Duration) {}}
+		for _, f := range withOpts {
+			f(&opts)
+		}
+		ts.Sessions = session.NewManager(opts)
+	}
 	server := httptest.NewServer(ts.newMux())
 	t.Cleanup(func() {
 		for _, s := range ts.Sessions.List() {
 			_ = ts.Sessions.Kill(s.ID)
 		}
-		require.Eventually(t, func() bool { return len(ts.Sessions.List()) == 0 }, hostWait, 10*time.Millisecond)
+		require.Eventually(t, func() bool { return len(ts.Sessions.List()) == 0 }, sessiontest.HostWait, 10*time.Millisecond)
 		server.Close()
 		ts.Sessions.Shutdown()
 	})
@@ -83,7 +94,7 @@ func (s *sessionTestServer) get(t *testing.T, path string, q url.Values) (int, s
 }
 
 type createdSessionJSON struct {
-	SessionJSON
+	session.JSON
 	Token string `json:"token"`
 }
 
@@ -98,11 +109,11 @@ func (s *sessionTestServer) create(t *testing.T, nickname string) createdSession
 	return c
 }
 
-func (s *sessionTestServer) list(t *testing.T) []SessionJSON {
+func (s *sessionTestServer) list(t *testing.T) []session.JSON {
 	t.Helper()
 	status, resp := s.do(t, http.MethodGet, "/sessions", "", nil)
 	require.Equal(t, http.StatusOK, status, resp)
-	var list []SessionJSON
+	var list []session.JSON
 	require.NoError(t, json.Unmarshal([]byte(resp), &list))
 	return list
 }
@@ -152,10 +163,10 @@ type tabReader struct {
 
 func newTabReader(ch <-chan wsMessage) *tabReader { return &tabReader{ch: ch} }
 
-// until reads until done reports true, the connection closes, or hostWait
+// until reads until done reports true, the connection closes, or sessiontest.HostWait
 // passes, and returns whether done reported true.
 func (r *tabReader) until(done func() bool) bool {
-	deadline := time.NewTimer(hostWait)
+	deadline := time.NewTimer(sessiontest.HostWait)
 	defer deadline.Stop()
 	for !done() {
 		if r.closed {
@@ -207,7 +218,7 @@ func (r *tabReader) waitClosed() bool {
 	return r.closed
 }
 
-func sessionState(ts *TerminalServer, id string) SessionState {
+func sessionState(ts *TerminalServer, id string) session.State {
 	_, info, ok := ts.Sessions.Get(id)
 	if !ok {
 		return ""
@@ -220,13 +231,13 @@ func sessionState(ts *TerminalServer, id string) SessionState {
 // in which the manager drops the host and removes its socket.
 func keepHostKillable(t *testing.T, socket string) {
 	t.Helper()
-	rs, _, err := DialRemoteSession(socket)
+	rs, _, err := session.DialRemote(socket)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		_ = rs.Kill()
 		select {
 		case <-rs.Done():
-		case <-time.After(hostWait):
+		case <-time.After(sessiontest.HostWait):
 		}
 		_ = rs.Close()
 	})
@@ -244,9 +255,9 @@ func TestSessionsAPI(t *testing.T) {
 		c := s.create(t, "builder")
 		assert.Len(t, c.ID, 8)
 		assert.Equal(t, "builder", c.Nickname)
-		assert.Equal(t, SessionPersistent, c.Mode)
+		assert.Equal(t, session.ModePersistent, c.Mode)
 		assert.Equal(t, "default", c.Profile)
-		assert.Equal(t, SessionDetached, c.State)
+		assert.Equal(t, session.StateDetached, c.State)
 		assert.False(t, c.Attached)
 		assert.Equal(t, uint16(80), c.Cols, "the configured size")
 		assert.Len(t, c.Token, auth.TOKEN_LENGTH)
@@ -255,7 +266,7 @@ func TestSessionsAPI(t *testing.T) {
 
 		list := s.list(t)
 		require.Len(t, list, 1)
-		assert.Equal(t, c.SessionJSON, list[0])
+		assert.Equal(t, c.JSON, list[0])
 		_, raw := s.do(t, http.MethodGet, "/sessions", "", nil)
 		assert.NotContains(t, raw, c.Token, "the list never carries a token")
 		assert.Contains(t, raw, `"createdAt":"`)
@@ -271,7 +282,7 @@ func TestSessionsAPI(t *testing.T) {
 		assert.Equal(t, "other", c.Profile)
 		assert.Equal(t, uint16(100), c.Cols)
 		assert.Equal(t, uint16(30), c.Rows)
-		assert.Equal(t, SessionPersistent, c.Mode, "persistent is the default mode")
+		assert.Equal(t, session.ModePersistent, c.Mode, "persistent is the default mode")
 	})
 
 	t.Run("POST rejects bad requests with a 400 and a reason", func(t *testing.T) {
@@ -330,7 +341,7 @@ func TestSessionsAPI(t *testing.T) {
 
 		status, _ = s.do(t, http.MethodDelete, "/sessions/second", "", nil)
 		assert.Equal(t, http.StatusNoContent, status)
-		waitRemoved(t, s.ts.Sessions, c.ID)
+		sessiontest.WaitRemoved(t, s.ts.Sessions, c.ID)
 	})
 
 	t.Run("an id is tried before a nickname", func(t *testing.T) {
@@ -351,13 +362,13 @@ func TestSessionsAPI(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, resp)
 		_, info, _ := s.ts.Sessions.Get(c.ID)
 		require.Eventually(t, func() bool {
-			rs, hello, err := DialRemoteSession(info.Socket)
+			rs, hello, err := session.DialRemote(info.Socket)
 			if err != nil {
 				return false
 			}
 			_ = rs.Close()
 			return hello.Nickname == "renamed"
-		}, hostWait, 10*time.Millisecond)
+		}, sessiontest.HostWait, 10*time.Millisecond)
 	})
 
 	t.Run("PATCH rejects a nickname another running session has, and bad bodies", func(t *testing.T) {
@@ -412,17 +423,16 @@ func TestSessionsAPI(t *testing.T) {
 
 	t.Run("DELETE kills a kill-only session by signalling its pid", func(t *testing.T) {
 		s := newSessionTestServer(t)
-		pid, done := childProcess(t)
-		check := hostWhileRunning(done)
-		sess := newUnreachableSession("0badc0de", pid, syscall.SIGKILL, check, 10*time.Millisecond)
-		require.NoError(t, s.ts.Sessions.adopt(sess, SessionInfo{
-			ID: "0badc0de", Mode: SessionPersistent, Nickname: "hung", PID: pid,
-			CreatedAt: time.Now(), State: SessionNotResp,
-		}, "hung-token"))
+		pid, done := sessiontest.ChildProcess(t)
+		check := sessiontest.HostWhileRunning(done)
+		require.NoError(t, s.ts.Sessions.AdoptKillOnly(session.Info{
+			ID: "0badc0de", Mode: session.ModePersistent, Nickname: "hung", PID: pid,
+			CreatedAt: time.Now(), State: session.StateNotResponding,
+		}, "hung-token", check, 10*time.Millisecond))
 
 		list := s.list(t)
 		require.Len(t, list, 1)
-		assert.Equal(t, SessionNotResp, list[0].State)
+		assert.Equal(t, session.StateNotResponding, list[0].State)
 
 		status, resp := s.do(t, http.MethodPatch, "/sessions/hung", `{"nickname":"x"}`, nil)
 		assert.Equal(t, http.StatusBadRequest, status, "it can't be renamed")
@@ -435,10 +445,10 @@ func TestSessionsAPI(t *testing.T) {
 		assert.Equal(t, http.StatusNoContent, status)
 		select {
 		case <-done:
-		case <-time.After(hostWait):
+		case <-time.After(sessiontest.HostWait):
 			t.Fatal("the pid was not signalled")
 		}
-		waitRemoved(t, s.ts.Sessions, "0badc0de")
+		sessiontest.WaitRemoved(t, s.ts.Sessions, "0badc0de")
 	})
 
 	t.Run("DELETE ?wait=1 waits for the session to end and reports its exit code", func(t *testing.T) {
@@ -446,7 +456,7 @@ func TestSessionsAPI(t *testing.T) {
 		c := s.create(t, "waiter")
 		status, resp := s.do(t, http.MethodDelete, "/sessions/waiter?wait=1", "", nil)
 		require.Equal(t, http.StatusOK, status, resp)
-		var ended SessionEnded
+		var ended session.Ended
 		require.NoError(t, json.Unmarshal([]byte(resp), &ended))
 		assert.Equal(t, c.ID, ended.ID)
 		assert.Equal(t, "waiter", ended.Nickname)
@@ -463,11 +473,10 @@ func TestSessionsAPI(t *testing.T) {
 
 	t.Run("DELETE ?wait=1 on a kill-only session reports an unknown exit code", func(t *testing.T) {
 		s := newSessionTestServer(t)
-		pid, done := childProcess(t)
-		sess := newUnreachableSession("0badc0de", pid, syscall.SIGKILL, hostWhileRunning(done), 10*time.Millisecond)
-		require.NoError(t, s.ts.Sessions.adopt(sess, SessionInfo{
-			ID: "0badc0de", Mode: SessionPersistent, PID: pid, CreatedAt: time.Now(), State: SessionNotResp,
-		}, "hung-token"))
+		pid, done := sessiontest.ChildProcess(t)
+		require.NoError(t, s.ts.Sessions.AdoptKillOnly(session.Info{
+			ID: "0badc0de", Mode: session.ModePersistent, PID: pid, CreatedAt: time.Now(), State: session.StateNotResponding,
+		}, "hung-token", sessiontest.HostWhileRunning(done), 10*time.Millisecond))
 		status, resp := s.do(t, http.MethodDelete, "/sessions/0badc0de?wait=1", "", nil)
 		require.Equal(t, http.StatusOK, status, resp)
 		assert.JSONEq(t, `{"id":"0badc0de","nickname":"","ended":true,"exitCode":null}`, resp)
@@ -503,12 +512,12 @@ func TestTerminalHandlerAttach(t *testing.T) {
 		require.Eventually(t, func() bool {
 			_, i, _ := s.ts.Sessions.Get(c.ID)
 			return i.Cols == 90 && i.Rows == 20
-		}, hostWait, 10*time.Millisecond, "resized to the tab's size")
+		}, sessiontest.HostWait, 10*time.Millisecond, "resized to the tab's size")
 
 		require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte("remember me\n")))
 		require.True(t, tab.waitOutput("remember me"))
 		require.NoError(t, conn.Close())
-		require.Eventually(t, func() bool { return sessionState(s.ts, c.ID) == SessionDetached }, hostWait, 10*time.Millisecond,
+		require.Eventually(t, func() bool { return sessionState(s.ts, c.ID) == session.StateDetached }, sessiontest.HostWait, 10*time.Millisecond,
 			"closing the WebSocket detaches, it doesn't kill")
 
 		_, ch2, _, err := dialWS(t, s.wsURL(url.Values{"session": {c.ID}, "token": {c.Token}}))
@@ -524,7 +533,7 @@ func TestTerminalHandlerAttach(t *testing.T) {
 		_, ch, _, err := dialWS(t, s.wsURL(url.Values{"session": {c.ID}, "token": {c.Token}}))
 		require.NoError(t, err)
 		var sawAttached bool
-		timeout := time.After(hostWait)
+		timeout := time.After(sessiontest.HostWait)
 		for {
 			select {
 			case m, ok := <-ch:
@@ -560,7 +569,7 @@ func TestTerminalHandlerAttach(t *testing.T) {
 		require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte("\x1b[?1049h\n")))
 		require.True(t, tab.waitOutput("\x1b[?1049h"))
 		require.NoError(t, conn.Close())
-		require.Eventually(t, func() bool { return sessionState(s.ts, c.ID) == SessionDetached }, hostWait, 10*time.Millisecond)
+		require.Eventually(t, func() bool { return sessionState(s.ts, c.ID) == session.StateDetached }, sessiontest.HostWait, 10*time.Millisecond)
 
 		_, ch2, _, err := dialWS(t, s.wsURL(q))
 		require.NoError(t, err)
@@ -587,7 +596,7 @@ func TestTerminalHandlerAttach(t *testing.T) {
 		assert.True(t, tab1.waitClosed(), "the displaced tab's WebSocket closes")
 		_, _, ok := s.ts.Sessions.Get(c.ID)
 		require.True(t, ok, "a taken-over session keeps running")
-		assert.Equal(t, SessionAttached, sessionState(s.ts, c.ID), "the first tab's close doesn't detach the second")
+		assert.Equal(t, session.StateAttached, sessionState(s.ts, c.ID), "the first tab's close doesn't detach the second")
 
 		require.NoError(t, conn2.WriteMessage(websocket.TextMessage, []byte("still here\n")))
 		assert.True(t, tab2.waitOutput("still here"))
@@ -644,12 +653,13 @@ func TestTerminalHandlerAttach(t *testing.T) {
 	})
 
 	t.Run("a persistent tab is told when the server loses the host", func(t *testing.T) {
-		s := newSessionTestServer(t)
 		// Dialing the host again fails, and its pid is gone: the session ends.
-		s.ts.Sessions.opts.Dial = func(string) (*RemoteSession, HelloReplyMsg, error) {
-			return nil, HelloReplyMsg{}, errors.New("refused")
-		}
-		s.ts.Sessions.opts.HostProcess = func(int, string) hostProcessState { return hostProcessGone }
+		s := newSessionTestServer(t, func(o *session.ManagerOptions) {
+			o.Dial = func(string) (*session.Remote, session.HelloReplyMsg, error) {
+				return nil, session.HelloReplyMsg{}, errors.New("refused")
+			}
+			o.HostProcess = func(int, string) session.HostProcessState { return session.HostProcessGone }
+		})
 		c := s.create(t, "")
 		_, ch, _, err := dialWS(t, s.wsURL(url.Values{"session": {c.ID}, "token": {c.Token}}))
 		require.NoError(t, err)
@@ -657,10 +667,10 @@ func TestTerminalHandlerAttach(t *testing.T) {
 		require.NotNil(t, tab.control("session", "attached"))
 		sess, info, _ := s.ts.Sessions.Get(c.ID)
 		keepHostKillable(t, info.Socket)
-		require.NoError(t, sess.(*RemoteSession).conn.Close())
+		require.NoError(t, sess.(*session.Remote).DropConnection())
 		assert.NotNil(t, tab.control("session", "disconnected"))
 		assert.Nil(t, tab.control("session", "exited"))
-		waitRemoved(t, s.ts.Sessions, c.ID)
+		sessiontest.WaitRemoved(t, s.ts.Sessions, c.ID)
 	})
 }
 
@@ -709,8 +719,8 @@ func TestSessionTokens(t *testing.T) {
 			body, _ := io.ReadAll(resp.Body)
 			assert.NotContains(t, string(body), s.ts.Token, name)
 		}
-		assert.Equal(t, SessionDetached, sessionState(s.ts, a.ID))
-		assert.Equal(t, SessionDetached, sessionState(s.ts, b.ID))
+		assert.Equal(t, session.StateDetached, sessionState(s.ts, a.ID))
+		assert.Equal(t, session.StateDetached, sessionState(s.ts, b.ID))
 	})
 
 	t.Run("/background accepts a session token", func(t *testing.T) {
@@ -726,7 +736,7 @@ func TestSessionTokens(t *testing.T) {
 		c := s.create(t, "")
 		status, _ := s.do(t, http.MethodDelete, "/sessions/"+c.ID, "", nil)
 		require.Equal(t, http.StatusNoContent, status)
-		waitRemoved(t, s.ts.Sessions, c.ID)
+		sessiontest.WaitRemoved(t, s.ts.Sessions, c.ID)
 		status, _ = s.get(t, "/", url.Values{"session": {c.ID}, "token": {c.Token}})
 		assert.Equal(t, http.StatusForbidden, status)
 		status, _ = s.get(t, "/background", url.Values{"token": {c.Token}})
@@ -820,84 +830,6 @@ func TestSessionsBroadcast(t *testing.T) {
 // Part 5 leftover: a persistent session whose connection drops
 // ---------------------------------------------------------------------------
 
-func TestSessionManagerConnectionDrop(t *testing.T) {
-	t.Run("reconnects to a host that is still running", func(t *testing.T) {
-		dir := shortTempDir(t)
-		m := newRegistryManager(t, dir, SessionManagerOptions{})
-		info, sess, err := m.Create(catSession(SessionPersistent, "kept"))
-		require.NoError(t, err)
-		token, _ := m.SessionToken(info.ID)
-
-		logged := captureLog(func() {
-			require.NoError(t, sess.(*RemoteSession).conn.Close())
-			require.Eventually(t, func() bool {
-				cur, _, ok := m.Get(info.ID)
-				return ok && cur != sess
-			}, hostWait, 10*time.Millisecond, "the session is back in the list")
-		})
-		assert.Contains(t, logged, "reconnected to its host")
-		assert.True(t, recordExists(dir, info.ID))
-		_, got, _ := m.Get(info.ID)
-		assert.Equal(t, "kept", got.Nickname)
-		assert.Equal(t, SessionDetached, got.State)
-		assert.True(t, m.ValidSessionToken(info.ID, token), "it keeps its token")
-
-		var out collector
-		_, err = m.Attach(info.ID, "c", &out, nil)
-		require.NoError(t, err)
-		cur, _, _ := m.Get(info.ID)
-		_, err = cur.Write([]byte("again\n"))
-		require.NoError(t, err)
-		require.Eventually(t, func() bool { return strings.Contains(out.String(), "again") }, hostWait, 5*time.Millisecond)
-	})
-
-	t.Run("lists a host that is alive but doesn't answer as not responding", func(t *testing.T) {
-		dir := shortTempDir(t)
-		alive := make(chan struct{})
-		m := newRegistryManager(t, dir, SessionManagerOptions{
-			Dial: func(string) (*RemoteSession, HelloReplyMsg, error) {
-				return nil, HelloReplyMsg{}, errors.New("no answer")
-			},
-			HostProcess: hostWhileRunning(alive),
-		})
-		info, sess, err := m.Create(catSession(SessionPersistent, "hung"))
-		require.NoError(t, err)
-		t.Cleanup(func() { killHostAt(info.Socket) })
-
-		require.NoError(t, sess.(*RemoteSession).conn.Close())
-		require.Eventually(t, func() bool {
-			_, got, ok := m.Get(info.ID)
-			return ok && got.State == SessionNotResp
-		}, hostWait, 10*time.Millisecond, "it stays listed, kill only")
-		assert.True(t, recordExists(dir, info.ID))
-
-		// The in-process host's pid is this test's: let it go rather than
-		// signalling it.
-		close(alive)
-		waitRemoved(t, m, info.ID)
-	})
-
-	t.Run("a host that is gone ends the session", func(t *testing.T) {
-		dir := shortTempDir(t)
-		m := newRegistryManager(t, dir, SessionManagerOptions{
-			Dial: func(string) (*RemoteSession, HelloReplyMsg, error) {
-				return nil, HelloReplyMsg{}, errors.New("refused")
-			},
-			HostProcess: func(int, string) hostProcessState { return hostProcessGone },
-		})
-		info, sess, err := m.Create(catSession(SessionPersistent, ""))
-		require.NoError(t, err)
-		keepHostKillable(t, info.Socket)
-		logged := captureLog(func() {
-			require.NoError(t, sess.(*RemoteSession).conn.Close())
-			waitRecordGone(t, dir, info.ID)
-		})
-		assert.Contains(t, logged, "ended with exit code unknown")
-		_, _, ok := m.Get(info.ID)
-		assert.False(t, ok)
-	})
-}
-
 // ---------------------------------------------------------------------------
 // default-session
 // ---------------------------------------------------------------------------
@@ -937,7 +869,7 @@ func TestTerminalHandlerDefaultSession(t *testing.T) {
 		assert.Equal(t, uint16(33), list[0].Rows)
 
 		require.NoError(t, conn.Close())
-		require.Eventually(t, func() bool { return sessionState(s.ts, id) == SessionDetached }, hostWait, 10*time.Millisecond,
+		require.Eventually(t, func() bool { return sessionState(s.ts, id) == session.StateDetached }, sessiontest.HostWait, 10*time.Millisecond,
 			"closing the tab only detaches it")
 
 		// Re-attaching, as the tab's rewritten URL does, gives no session token.
@@ -947,7 +879,7 @@ func TestTerminalHandlerDefaultSession(t *testing.T) {
 		require.NotNil(t, again)
 		assert.Nil(t, again["sessionToken"])
 		require.NoError(t, conn2.Close())
-		require.Eventually(t, func() bool { return sessionState(s.ts, id) == SessionDetached }, hostWait, 10*time.Millisecond)
+		require.Eventually(t, func() bool { return sessionState(s.ts, id) == session.StateDetached }, sessiontest.HostWait, 10*time.Millisecond)
 
 		// Attaching with the run token (the session manager's Attach) gets it,
 		// so that tab can replace the run token in its URL too.
@@ -976,7 +908,7 @@ func TestTerminalHandlerDefaultSession(t *testing.T) {
 		require.Eventually(t, func() bool {
 			_, _, ok := s.ts.Sessions.Get(id)
 			return !ok
-		}, hostWait, 10*time.Millisecond, "closing the tab ends a quick session")
+		}, sessiontest.HostWait, 10*time.Millisecond, "closing the tab ends a quick session")
 	})
 
 	t.Run("any other mode is a 400 with a reason, before the upgrade", func(t *testing.T) {
@@ -1006,6 +938,6 @@ func TestTerminalHandlerDefaultSession(t *testing.T) {
 		s.ts.StateMu.Unlock()
 		_, info, ok := s.ts.Sessions.Get(id)
 		require.True(t, ok)
-		assert.Equal(t, SessionQuick, info.Mode)
+		assert.Equal(t, session.ModeQuick, info.Mode)
 	})
 }

@@ -1,4 +1,4 @@
-package src
+package session
 
 import (
 	"errors"
@@ -25,7 +25,7 @@ var testSocketDir string
 
 func TestMain(m *testing.M) {
 	if os.Getenv(testSessionHostEnv) == "1" {
-		os.Exit(RunSessionHostProcess())
+		os.Exit(RunHostProcess())
 	}
 	dir, err := os.MkdirTemp("", "b3s")
 	if err != nil {
@@ -53,18 +53,18 @@ func shortTempDir(t *testing.T) string {
 // it receives.
 type hostClient struct {
 	conn net.Conn
-	enc  *SessionEncoder
+	enc  *Encoder
 
 	mu     sync.Mutex
-	msgs   []SessionMessage
+	msgs   []Message
 	closed bool
 }
 
 func newHostClient(t *testing.T, conn net.Conn) *hostClient {
 	t.Helper()
-	c := &hostClient{conn: conn, enc: NewSessionEncoder(conn)}
+	c := &hostClient{conn: conn, enc: NewEncoder(conn)}
 	go func() {
-		dec := NewSessionDecoder(conn)
+		dec := NewDecoder(conn)
 		for {
 			msg, err := dec.Next()
 			c.mu.Lock()
@@ -88,7 +88,7 @@ func dialHost(t *testing.T, path string) *hostClient {
 	return newHostClient(t, conn)
 }
 
-func (c *hostClient) send(t *testing.T, msg SessionMessage) {
+func (c *hostClient) send(t *testing.T, msg Message) {
 	t.Helper()
 	require.NoError(t, c.enc.Send(msg))
 }
@@ -100,14 +100,14 @@ func (c *hostClient) count() int {
 }
 
 // since returns the messages received after the first n.
-func (c *hostClient) since(n int) []SessionMessage {
+func (c *hostClient) since(n int) []Message {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return append([]SessionMessage(nil), c.msgs[n:]...)
+	return append([]Message(nil), c.msgs[n:]...)
 }
 
 // waitFor waits for a message after the first n that matches ok.
-func waitFor[M SessionMessage](t *testing.T, c *hostClient, n int) M {
+func waitFor[M Message](t *testing.T, c *hostClient, n int) M {
 	t.Helper()
 	var found M
 	require.Eventually(t, func() bool {
@@ -168,12 +168,12 @@ var testHostCreatedAt = time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 
 // startTestHost serves a new session running shell on a socket in a temp
 // directory, with an owner connection.
-func startTestHost(t *testing.T, mode SessionMode, shell string) *testHost {
+func startTestHost(t *testing.T, mode Mode, shell string) *testHost {
 	t.Helper()
 	socket := filepath.Join(shortTempDir(t), "0badcafe.sock")
 	ln, err := listenSessionSocket(socket)
 	require.NoError(t, err)
-	sess, err := newLocalSession(SessionOptions{
+	sess, err := newLocalSession(LocalOptions{
 		ID:           "0badcafe",
 		Mode:         mode,
 		Profile:      profile.Profile{Shell: shell},
@@ -194,7 +194,7 @@ func startTestHost(t *testing.T, mode SessionMode, shell string) *testHost {
 
 	h := &testHost{socket: socket, sess: sess, owner: newHostClient(t, ownerConn), done: make(chan error, 1)}
 	go func() {
-		h.done <- ServeSessionHost(ln, sess, SessionHostConfig{
+		h.done <- ServeHost(ln, sess, HostConfig{
 			Mode:      mode,
 			Nickname:  "nick",
 			Profile:   "work",
@@ -216,7 +216,7 @@ func startTestHost(t *testing.T, mode SessionMode, shell string) *testHost {
 	return h
 }
 
-// waitStopped waits for ServeSessionHost to return and checks it cleaned
+// waitStopped waits for ServeHost to return and checks it cleaned
 // up its socket.
 func (h *testHost) waitStopped(t *testing.T) {
 	t.Helper()
@@ -233,14 +233,14 @@ func (h *testHost) waitStopped(t *testing.T) {
 
 func TestSessionHost(t *testing.T) {
 	t.Run("hello reports the session's metadata", func(t *testing.T) {
-		h := startTestHost(t, SessionPersistent, "cat")
+		h := startTestHost(t, ModePersistent, "cat")
 		c := dialHost(t, h.socket)
 		got := c.hello(t)
 		assert.Equal(t, HelloReplyMsg{
 			Version:   ProtocolVersion,
 			ID:        "0badcafe",
 			Nickname:  "nick",
-			Mode:      SessionPersistent,
+			Mode:      ModePersistent,
 			Profile:   "work",
 			PID:       4242,
 			Cols:      80,
@@ -256,14 +256,14 @@ func TestSessionHost(t *testing.T) {
 	})
 
 	t.Run("the socket is mode 0600", func(t *testing.T) {
-		h := startTestHost(t, SessionPersistent, "cat")
+		h := startTestHost(t, ModePersistent, "cat")
 		fi, err := os.Stat(h.socket)
 		require.NoError(t, err)
 		assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
 	})
 
 	t.Run("attach replays earlier output, then streams live output", func(t *testing.T) {
-		h := startTestHost(t, SessionPersistent, "echo before; cat")
+		h := startTestHost(t, ModePersistent, "echo before; cat")
 		require.Eventually(t, func() bool {
 			h.sess.mu.Lock()
 			defer h.sess.mu.Unlock()
@@ -283,7 +283,7 @@ func TestSessionHost(t *testing.T) {
 	})
 
 	t.Run("attach reports the alternate screen", func(t *testing.T) {
-		h := startTestHost(t, SessionPersistent, `printf '\033[?1049h'; cat`)
+		h := startTestHost(t, ModePersistent, `printf '\033[?1049h'; cat`)
 		require.Eventually(t, func() bool { return h.sess.AltScreen() }, hostWait, 5*time.Millisecond)
 		c := dialHost(t, h.socket)
 		c.send(t, AttachMsg{})
@@ -291,7 +291,7 @@ func TestSessionHost(t *testing.T) {
 	})
 
 	t.Run("a second attach takes over from the first", func(t *testing.T) {
-		h := startTestHost(t, SessionPersistent, "cat")
+		h := startTestHost(t, ModePersistent, "cat")
 		a := dialHost(t, h.socket)
 		a.send(t, AttachMsg{})
 		waitFor[AttachedMsg](t, a, 0)
@@ -312,7 +312,7 @@ func TestSessionHost(t *testing.T) {
 	})
 
 	t.Run("detach stops output and the session keeps running", func(t *testing.T) {
-		h := startTestHost(t, SessionPersistent, "cat")
+		h := startTestHost(t, ModePersistent, "cat")
 		c := dialHost(t, h.socket)
 		c.send(t, AttachMsg{})
 		waitFor[AttachedMsg](t, c, 0)
@@ -333,7 +333,7 @@ func TestSessionHost(t *testing.T) {
 	})
 
 	t.Run("closing an attached connection detaches it", func(t *testing.T) {
-		h := startTestHost(t, SessionPersistent, "cat")
+		h := startTestHost(t, ModePersistent, "cat")
 		c := dialHost(t, h.socket)
 		c.send(t, AttachMsg{})
 		waitFor[AttachedMsg](t, c, 0)
@@ -343,7 +343,7 @@ func TestSessionHost(t *testing.T) {
 	})
 
 	t.Run("resize changes the pty size", func(t *testing.T) {
-		h := startTestHost(t, SessionPersistent, "/bin/sh")
+		h := startTestHost(t, ModePersistent, "/bin/sh")
 		c := dialHost(t, h.socket)
 		c.send(t, AttachMsg{})
 		waitFor[AttachedMsg](t, c, 0)
@@ -359,14 +359,14 @@ func TestSessionHost(t *testing.T) {
 	})
 
 	t.Run("rename changes the nickname", func(t *testing.T) {
-		h := startTestHost(t, SessionPersistent, "cat")
+		h := startTestHost(t, ModePersistent, "cat")
 		c := dialHost(t, h.socket)
 		c.send(t, RenameMsg{Nickname: "build box"})
 		assert.Equal(t, "build box", c.hello(t).Nickname)
 	})
 
 	t.Run("kill ends the session and the host", func(t *testing.T) {
-		h := startTestHost(t, SessionPersistent, "sleep 30")
+		h := startTestHost(t, ModePersistent, "sleep 30")
 		c := dialHost(t, h.socket)
 		c.send(t, KillMsg{})
 		assert.Equal(t, -1, waitFor[ExitedMsg](t, c, 0).Code)
@@ -375,7 +375,7 @@ func TestSessionHost(t *testing.T) {
 	})
 
 	t.Run("every connection gets exited with the shell's exit code", func(t *testing.T) {
-		h := startTestHost(t, SessionPersistent, "read code; exit $code")
+		h := startTestHost(t, ModePersistent, "read code; exit $code")
 		a := dialHost(t, h.socket)
 		b := dialHost(t, h.socket)
 		a.send(t, AttachMsg{})
@@ -389,7 +389,7 @@ func TestSessionHost(t *testing.T) {
 	})
 
 	t.Run("a persistent host outlives its owner connection", func(t *testing.T) {
-		h := startTestHost(t, SessionPersistent, "cat")
+		h := startTestHost(t, ModePersistent, "cat")
 		_ = h.owner.conn.Close()
 		c := dialHost(t, h.socket)
 		c.send(t, InputMsg("still\n"))
@@ -403,7 +403,7 @@ func TestSessionHost(t *testing.T) {
 	})
 
 	t.Run("a quick host exits when its owner connection closes", func(t *testing.T) {
-		h := startTestHost(t, SessionQuick, "cat")
+		h := startTestHost(t, ModeQuick, "cat")
 		other := dialHost(t, h.socket)
 		other.hello(t)
 		_ = h.owner.conn.Close()
@@ -415,12 +415,12 @@ func TestSessionHost(t *testing.T) {
 		ln, err := listenSessionSocket(filepath.Join(shortTempDir(t), "x.sock"))
 		require.NoError(t, err)
 		defer ln.Close()
-		err = ServeSessionHost(ln, nil, SessionHostConfig{Mode: SessionQuick})
+		err = ServeHost(ln, nil, HostConfig{Mode: ModeQuick})
 		assert.ErrorContains(t, err, "owner")
 	})
 
 	t.Run("an unexpected message gets an error", func(t *testing.T) {
-		h := startTestHost(t, SessionPersistent, "cat")
+		h := startTestHost(t, ModePersistent, "cat")
 		c := dialHost(t, h.socket)
 		c.send(t, ExitedMsg{Code: 1})
 		assert.Contains(t, waitFor[ErrorMsg](t, c, 0).Message, "unexpected exited")
@@ -432,11 +432,11 @@ func TestSessionHost(t *testing.T) {
 		require.NoError(t, err)
 		old := time.Now().Add(-48 * time.Hour)
 		require.NoError(t, os.Chtimes(socket, old, old))
-		sess, err := newLocalSession(SessionOptions{Mode: SessionPersistent, Profile: profile.Profile{Shell: "cat"}, Cols: 80, Rows: 24})
+		sess, err := newLocalSession(LocalOptions{Mode: ModePersistent, Profile: profile.Profile{Shell: "cat"}, Cols: 80, Rows: 24})
 		require.NoError(t, err)
 		done := make(chan error, 1)
 		go func() {
-			done <- ServeSessionHost(ln, sess, SessionHostConfig{Mode: SessionPersistent, TouchInterval: 10 * time.Millisecond})
+			done <- ServeHost(ln, sess, HostConfig{Mode: ModePersistent, TouchInterval: 10 * time.Millisecond})
 		}()
 		require.Eventually(t, func() bool {
 			fi, err := os.Stat(socket)
@@ -521,7 +521,7 @@ func TestCheckSocketPath(t *testing.T) {
 func TestSessionSocketPath(t *testing.T) {
 	home := shortTempDir(t)
 	t.Setenv("HOME", home)
-	path, err := SessionSocketPath("0badcafe")
+	path, err := SocketPath("0badcafe")
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(home, ".config", "b3tty", "sessions", "0badcafe.sock"), path)
 	fi, err := os.Stat(filepath.Dir(path))
@@ -551,16 +551,16 @@ func spawnTestHostProcess(t *testing.T, id, shell string) *SpawnedHost {
 	t.Helper()
 	exe, err := os.Executable()
 	require.NoError(t, err)
-	host, err := SpawnSessionHost(SessionHostSpec{
+	host, err := SpawnHost(HostSpec{
 		ID:          id,
-		Mode:        SessionPersistent,
+		Mode:        ModePersistent,
 		Nickname:    "integration",
 		ProfileName: "default",
 		Profile:     profile.Profile{Shell: shell},
 		Cols:        80,
 		Rows:        24,
 		Socket:      filepath.Join(shortTempDir(t), id+".sock"),
-	}, SessionHostSpawnOptions{
+	}, SpawnOptions{
 		Executable: exe,
 		Env:        append(os.Environ(), testSessionHostEnv+"=1"),
 	})
@@ -581,7 +581,7 @@ func TestSessionHostProcess(t *testing.T) {
 	socket := host.Socket
 	assert.Equal(t, "c0ffee00", host.Hello.ID)
 	assert.Equal(t, host.PID, host.Hello.PID)
-	assert.Equal(t, SessionPersistent, host.Hello.Mode)
+	assert.Equal(t, ModePersistent, host.Hello.Mode)
 	assert.Equal(t, "integration", host.Hello.Nickname)
 	assert.Equal(t, socket, host.Socket)
 

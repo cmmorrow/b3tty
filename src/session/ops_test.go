@@ -1,4 +1,4 @@
-package src
+package session
 
 import (
 	"os"
@@ -15,7 +15,7 @@ import (
 
 // testRegistryOps is registryOps on dir with short waits. Unless the test
 // replaces them, pids are judged by check and never signalled.
-func testRegistryOps(t *testing.T, dir string, check func(int, string) hostProcessState) registryOps {
+func testRegistryOps(t *testing.T, dir string, check func(int, string) HostProcessState) registryOps {
 	t.Helper()
 	o := newRegistryOps(dir)
 	o.hostProcess = check
@@ -31,7 +31,7 @@ func testRegistryOps(t *testing.T, dir string, check func(int, string) hostProce
 
 // neverHost is a HostProcess fake for an in-process host, whose pid is the
 // test's own: it must never be judged a host, or signalled.
-func neverHost(int, string) hostProcessState { return hostProcessOther }
+func neverHost(int, string) HostProcessState { return HostProcessOther }
 
 // signals records the signals sent through a registryOps, passing them on
 // to the real pid unless the signal is in ignore.
@@ -61,8 +61,8 @@ func (s *signals) got() []syscall.Signal {
 // dir and writes its registry file, as a server would have.
 func persistentInProcessHost(t *testing.T, dir, id, nickname string) *SpawnedHost {
 	t.Helper()
-	host, err := spawnInProcessHost(SessionHostSpec{
-		ID: id, Mode: SessionPersistent, Nickname: nickname, ProfileName: "default",
+	host, err := spawnInProcessHost(HostSpec{
+		ID: id, Mode: ModePersistent, Nickname: nickname, ProfileName: "default",
 		Profile: profile.Profile{Shell: "cat"}, Cols: 100, Rows: 30, Socket: filepath.Join(dir, id+".sock"),
 	})
 	require.NoError(t, err)
@@ -77,8 +77,8 @@ func persistentInProcessHost(t *testing.T, dir, id, nickname string) *SpawnedHos
 	})
 	// The server that spawned it is gone.
 	_ = host.Conn.Close()
-	require.NoError(t, writeSessionRecord(dir, SessionRecord{
-		ID: id, Mode: SessionPersistent, Socket: host.Socket, PID: host.PID, CreatedAt: host.Hello.CreatedAt.Unix(), Token: "tok-" + id,
+	require.NoError(t, writeSessionRecord(dir, Record{
+		ID: id, Mode: ModePersistent, Socket: host.Socket, PID: host.PID, CreatedAt: host.Hello.CreatedAt.Unix(), Token: "tok-" + id,
 	}))
 	return host
 }
@@ -89,30 +89,30 @@ func TestListRegistrySessions(t *testing.T) {
 
 	hungPID, hungDone := childProcess(t)
 	staleSocket(t, filepath.Join(dir, "0000000b.sock"))
-	require.NoError(t, writeSessionRecord(dir, SessionRecord{
-		ID: "0000000b", Mode: SessionPersistent, Socket: filepath.Join(dir, "0000000b.sock"), PID: hungPID, CreatedAt: 2,
+	require.NoError(t, writeSessionRecord(dir, Record{
+		ID: "0000000b", Mode: ModePersistent, Socket: filepath.Join(dir, "0000000b.sock"), PID: hungPID, CreatedAt: 2,
 	}))
 	gonePID := exitedPID(t)
 	staleSocket(t, filepath.Join(dir, "0000000c.sock"))
-	require.NoError(t, writeSessionRecord(dir, SessionRecord{
-		ID: "0000000c", Mode: SessionPersistent, Socket: filepath.Join(dir, "0000000c.sock"), PID: gonePID, CreatedAt: 3,
+	require.NoError(t, writeSessionRecord(dir, Record{
+		ID: "0000000c", Mode: ModePersistent, Socket: filepath.Join(dir, "0000000c.sock"), PID: gonePID, CreatedAt: 3,
 	}))
 	oldPID, _ := childProcess(t)
-	require.NoError(t, writeSessionRecord(dir, SessionRecord{
-		ID: "0000000d", Mode: SessionPersistent, Socket: filepath.Join(dir, "0000000d.sock"), PID: oldPID, CreatedAt: 1,
+	require.NoError(t, writeSessionRecord(dir, Record{
+		ID: "0000000d", Mode: ModePersistent, Socket: filepath.Join(dir, "0000000d.sock"), PID: oldPID, CreatedAt: 1,
 	}))
 
-	o := testRegistryOps(t, dir, func(pid int, id string) hostProcessState {
+	o := testRegistryOps(t, dir, func(pid int, id string) HostProcessState {
 		switch pid {
 		case hungPID:
 			return hostWhileRunning(hungDone)(pid, id)
 		case oldPID:
-			return hostProcessHost
+			return HostProcessHost
 		}
 		return checkHostProcess(pid, id)
 	})
 	realDial := o.dial
-	o.dial = func(socket string) (*RemoteSession, HelloReplyMsg, error) {
+	o.dial = func(socket string) (*Remote, HelloReplyMsg, error) {
 		if socket == filepath.Join(dir, "0000000d.sock") {
 			return nil, HelloReplyMsg{Version: ProtocolVersion + 1, ID: "0000000d", PID: oldPID, Nickname: "old"},
 				&VersionMismatchError{Got: ProtocolVersion + 1, Want: ProtocolVersion}
@@ -124,7 +124,7 @@ func TestListRegistrySessions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, skipped)
 	require.Len(t, list, 3, "the gone host is left out")
-	byID := map[string]SessionJSON{}
+	byID := map[string]JSON{}
 	for _, s := range list {
 		byID[s.ID] = s
 	}
@@ -132,16 +132,16 @@ func TestListRegistrySessions(t *testing.T) {
 
 	live := byID["0000000a"]
 	assert.Equal(t, "live", live.Nickname)
-	assert.Equal(t, SessionPersistent, live.Mode)
+	assert.Equal(t, ModePersistent, live.Mode)
 	assert.Equal(t, "default", live.Profile)
-	assert.Equal(t, SessionDetached, live.State)
+	assert.Equal(t, StateDetached, live.State)
 	assert.False(t, live.Attached)
 	assert.Equal(t, uint16(100), live.Cols)
 	assert.Equal(t, uint16(30), live.Rows)
 
-	assert.Equal(t, SessionNotResp, byID["0000000b"].State)
+	assert.Equal(t, StateNotResponding, byID["0000000b"].State)
 	assert.Equal(t, time.Unix(2, 0).UTC(), byID["0000000b"].Created)
-	assert.Equal(t, SessionOldHost, byID["0000000d"].State)
+	assert.Equal(t, StateOldHost, byID["0000000d"].State)
 	assert.Equal(t, "old", byID["0000000d"].Nickname)
 
 	for _, id := range []string{"0000000a", "0000000b", "0000000c", "0000000d"} {
@@ -151,10 +151,10 @@ func TestListRegistrySessions(t *testing.T) {
 
 	t.Run("an unreadable file is reported and left alone", func(t *testing.T) {
 		dir := shortTempDir(t)
-		require.NoError(t, writeSessionRecord(dir, SessionRecord{ID: "0000000e", Mode: SessionPersistent, Socket: "/x.sock", PID: 1}))
+		require.NoError(t, writeSessionRecord(dir, Record{ID: "0000000e", Mode: ModePersistent, Socket: "/x.sock", PID: 1}))
 		bad := sessionRecordPath(dir, "0000000f")
 		require.NoError(t, os.WriteFile(bad, []byte(`{"version":99}`), 0o600))
-		list, skipped, err := testRegistryOps(t, dir, func(int, string) hostProcessState { return hostProcessGone }).list()
+		list, skipped, err := testRegistryOps(t, dir, func(int, string) HostProcessState { return HostProcessGone }).list()
 		require.NoError(t, err)
 		assert.Empty(t, list)
 		require.Len(t, skipped, 1)
@@ -163,7 +163,7 @@ func TestListRegistrySessions(t *testing.T) {
 	})
 
 	t.Run("no registry directory is an empty list", func(t *testing.T) {
-		list, skipped, err := ListRegistrySessions(filepath.Join(shortTempDir(t), "missing"))
+		list, skipped, err := ListRegistry(filepath.Join(shortTempDir(t), "missing"))
 		require.NoError(t, err)
 		assert.Empty(t, list)
 		assert.Empty(t, skipped)
@@ -195,8 +195,8 @@ func TestKillRegistrySession(t *testing.T) {
 		dir := shortTempDir(t)
 		socket := filepath.Join(dir, "0000000c.sock")
 		staleSocket(t, socket)
-		require.NoError(t, writeSessionRecord(dir, SessionRecord{
-			ID: "0000000c", Mode: SessionPersistent, Socket: socket, PID: exitedPID(t), CreatedAt: 1,
+		require.NoError(t, writeSessionRecord(dir, Record{
+			ID: "0000000c", Mode: ModePersistent, Socket: socket, PID: exitedPID(t), CreatedAt: 1,
 		}))
 		res, err := testRegistryOps(t, dir, checkHostProcess).kill("0000000c")
 		require.NoError(t, err)
@@ -210,8 +210,8 @@ func TestKillRegistrySession(t *testing.T) {
 	t.Run("a pid reused by another process is never signalled", func(t *testing.T) {
 		dir := shortTempDir(t)
 		pid, done := childProcess(t)
-		require.NoError(t, writeSessionRecord(dir, SessionRecord{
-			ID: "0000000c", Mode: SessionPersistent, Socket: filepath.Join(dir, "0000000c.sock"), PID: pid, CreatedAt: 1,
+		require.NoError(t, writeSessionRecord(dir, Record{
+			ID: "0000000c", Mode: ModePersistent, Socket: filepath.Join(dir, "0000000c.sock"), PID: pid, CreatedAt: 1,
 		}))
 		// The real check: `sleep 60` is not a session host.
 		res, err := testRegistryOps(t, dir, checkHostProcess).kill("0000000c")
@@ -230,8 +230,8 @@ func TestKillRegistrySession(t *testing.T) {
 		pid, done := childProcess(t)
 		socket := filepath.Join(dir, "0000000b.sock")
 		staleSocket(t, socket)
-		require.NoError(t, writeSessionRecord(dir, SessionRecord{
-			ID: "0000000b", Mode: SessionPersistent, Socket: socket, PID: pid, CreatedAt: 1,
+		require.NoError(t, writeSessionRecord(dir, Record{
+			ID: "0000000b", Mode: ModePersistent, Socket: socket, PID: pid, CreatedAt: 1,
 		}))
 		o := testRegistryOps(t, dir, hostWhileRunning(done))
 		sig := &signals{}
@@ -249,8 +249,8 @@ func TestKillRegistrySession(t *testing.T) {
 	t.Run("then SIGKILL when SIGTERM doesn't end it", func(t *testing.T) {
 		dir := shortTempDir(t)
 		pid, done := childProcess(t)
-		require.NoError(t, writeSessionRecord(dir, SessionRecord{
-			ID: "0000000b", Mode: SessionPersistent, Socket: filepath.Join(dir, "0000000b.sock"), PID: pid, CreatedAt: 1,
+		require.NoError(t, writeSessionRecord(dir, Record{
+			ID: "0000000b", Mode: ModePersistent, Socket: filepath.Join(dir, "0000000b.sock"), PID: pid, CreatedAt: 1,
 		}))
 		o := testRegistryOps(t, dir, hostWhileRunning(done))
 		sig := &signals{ignore: map[syscall.Signal]bool{syscall.SIGTERM: true}}
@@ -264,10 +264,10 @@ func TestKillRegistrySession(t *testing.T) {
 
 	t.Run("a host that survives SIGKILL keeps its file", func(t *testing.T) {
 		dir := shortTempDir(t)
-		require.NoError(t, writeSessionRecord(dir, SessionRecord{
-			ID: "0000000b", Mode: SessionPersistent, Socket: filepath.Join(dir, "0000000b.sock"), PID: 424242, CreatedAt: 1,
+		require.NoError(t, writeSessionRecord(dir, Record{
+			ID: "0000000b", Mode: ModePersistent, Socket: filepath.Join(dir, "0000000b.sock"), PID: 424242, CreatedAt: 1,
 		}))
-		o := testRegistryOps(t, dir, func(int, string) hostProcessState { return hostProcessHost })
+		o := testRegistryOps(t, dir, func(int, string) HostProcessState { return HostProcessHost })
 		o.killWait = 50 * time.Millisecond
 		o.signal = func(int, syscall.Signal) error { return nil }
 		_, err := o.kill("0000000b")
@@ -278,11 +278,11 @@ func TestKillRegistrySession(t *testing.T) {
 	t.Run("a host speaking an old protocol is killed by pid", func(t *testing.T) {
 		dir := shortTempDir(t)
 		pid, done := childProcess(t)
-		require.NoError(t, writeSessionRecord(dir, SessionRecord{
-			ID: "0000000d", Mode: SessionPersistent, Socket: filepath.Join(dir, "0000000d.sock"), PID: pid, CreatedAt: 1,
+		require.NoError(t, writeSessionRecord(dir, Record{
+			ID: "0000000d", Mode: ModePersistent, Socket: filepath.Join(dir, "0000000d.sock"), PID: pid, CreatedAt: 1,
 		}))
 		o := testRegistryOps(t, dir, hostWhileRunning(done))
-		o.dial = func(string) (*RemoteSession, HelloReplyMsg, error) {
+		o.dial = func(string) (*Remote, HelloReplyMsg, error) {
 			return nil, HelloReplyMsg{Version: ProtocolVersion + 1, ID: "0000000d", PID: pid, Nickname: "old"},
 				&VersionMismatchError{Got: ProtocolVersion + 1, Want: ProtocolVersion}
 		}
@@ -303,13 +303,13 @@ func TestKillRegistrySession(t *testing.T) {
 		o := testRegistryOps(t, dir, neverHost)
 		for _, name := range []string{"0000000f", "nobody", ""} {
 			_, err := o.kill(name)
-			assert.ErrorIs(t, err, ErrSessionNotFound, "%q", name)
+			assert.ErrorIs(t, err, ErrNotFound, "%q", name)
 		}
 		assert.True(t, recordExists(dir, "0000000a"))
 
 		pid, done := childProcess(t)
-		require.NoError(t, writeSessionRecord(dir, SessionRecord{
-			ID: "0000000b", Mode: SessionPersistent, Socket: filepath.Join(dir, "0000000b.sock"), PID: pid, CreatedAt: 1,
+		require.NoError(t, writeSessionRecord(dir, Record{
+			ID: "0000000b", Mode: ModePersistent, Socket: filepath.Join(dir, "0000000b.sock"), PID: pid, CreatedAt: 1,
 		}))
 		o.hostProcess = hostWhileRunning(done)
 		_, err := o.kill("nobody")
@@ -322,11 +322,11 @@ func TestKillRegistrySession(t *testing.T) {
 // and one stopped with SIGSTOP, so it doesn't.
 func TestKillRegistrySessionRealHost(t *testing.T) {
 	dir := shortTempDir(t)
-	m := newRegistryManager(t, dir, SessionManagerOptions{Spawn: realHostSpawner(t)})
-	var infos []SessionInfo
+	m := newRegistryManager(t, dir, ManagerOptions{Spawn: realHostSpawner(t)})
+	var infos []Info
 	for _, nick := range []string{"answers", "stopped"} {
-		info, _, err := m.Create(NewSessionOptions{
-			Mode: SessionPersistent, Nickname: nick, ProfileName: "default",
+		info, _, err := m.Create(CreateOptions{
+			Mode: ModePersistent, Nickname: nick, ProfileName: "default",
 			Profile: profile.Profile{Shell: "/bin/sh"}, Cols: 80, Rows: 24,
 		})
 		require.NoError(t, err)
@@ -340,13 +340,13 @@ func TestKillRegistrySessionRealHost(t *testing.T) {
 	// The server stops; the persistent hosts keep running.
 	m.Shutdown()
 
-	list, skipped, err := ListRegistrySessions(dir)
+	list, skipped, err := ListRegistry(dir)
 	require.NoError(t, err)
 	assert.Empty(t, skipped)
 	require.Len(t, list, 2)
-	assert.Equal(t, SessionDetached, list[0].State)
+	assert.Equal(t, StateDetached, list[0].State)
 
-	res, err := KillRegistrySession(dir, "answers")
+	res, err := KillFromRegistry(dir, "answers")
 	require.NoError(t, err)
 	assert.True(t, res.Ended)
 	require.NotNil(t, res.ExitCode)
@@ -361,7 +361,7 @@ func TestKillRegistrySessionRealHost(t *testing.T) {
 	list, _, err = o.list()
 	require.NoError(t, err)
 	require.Len(t, list, 1)
-	assert.Equal(t, SessionNotResp, list[0].State)
+	assert.Equal(t, StateNotResponding, list[0].State)
 
 	res, err = o.kill(stopped.ID)
 	require.NoError(t, err)

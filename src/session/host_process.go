@@ -1,4 +1,4 @@
-package src
+package session
 
 import (
 	"encoding/json"
@@ -16,17 +16,17 @@ import (
 	"github.com/cmmorrow/b3tty/src/profile"
 )
 
-// SESSION_HOST_MEMORY_LIMIT is the soft memory limit (GOMEMLIMIT) a host
+// HOST_MEMORY_LIMIT is the soft memory limit (GOMEMLIMIT) a host
 // sets for itself unless GOMEMLIMIT is already set, so the runtime returns
 // freed memory to the OS sooner. A host's live heap is the replay buffer
 // plus small change, well under it. Measured on macOS after a burst of
 // output, 8 MiB keeps a host's footprint at 8–10 MB where 16 MiB let it sit
 // at 10–12 MB; a lower limit saved nothing more.
-const SESSION_HOST_MEMORY_LIMIT = 8 << 20
+const HOST_MEMORY_LIMIT = 8 << 20
 
-// SESSION_HOST_START_TIMEOUT bounds how long SpawnSessionHost waits for a
+// HOST_START_TIMEOUT bounds how long SpawnHost waits for a
 // new host to answer its hello.
-const SESSION_HOST_START_TIMEOUT = 10 * time.Second
+const HOST_START_TIMEOUT = 10 * time.Second
 
 // maxSessionHostSpec caps the spawn spec a host reads from stdin.
 const maxSessionHostSpec = 1 << 20
@@ -35,16 +35,16 @@ const maxSessionHostSpec = 1 << 20
 // the first of exec.Cmd's ExtraFiles.
 const sessionHostOwnerFD = 3
 
-// SessionHostSpec is everything a new host needs, written by the server as
+// HostSpec is everything a new host needs, written by the server as
 // JSON on the host's stdin, which is then closed. It goes neither in argv
 // (visible in ps) nor in the environment (inherited by the shell). It never
 // carries the auth token: the host doesn't need it.
-type SessionHostSpec struct {
-	ID          string      `json:"id"`
-	Mode        SessionMode `json:"mode"`
-	Nickname    string      `json:"nickname"`
-	ProfileName string      `json:"profile_name"`
-	Profile     profile.Profile     `json:"profile"`
+type HostSpec struct {
+	ID          string          `json:"id"`
+	Mode        Mode            `json:"mode"`
+	Nickname    string          `json:"nickname"`
+	ProfileName string          `json:"profile_name"`
+	Profile     profile.Profile `json:"profile"`
 	// Env is the shell's environment; nil means the host's own, which it
 	// inherits from the server.
 	Env    []string `json:"env,omitempty"`
@@ -53,20 +53,20 @@ type SessionHostSpec struct {
 	Socket string   `json:"socket"`
 }
 
-// SessionHostSpawnOptions overrides how SpawnSessionHost starts a host.
+// SpawnOptions overrides how SpawnHost starts a host.
 // Tests use it to run the test binary instead of b3tty.
-type SessionHostSpawnOptions struct {
+type SpawnOptions struct {
 	// Executable defaults to os.Executable().
 	Executable string
 	// Args defaults to {"session-host"}. "--id <id>" is always appended.
 	Args []string
 	// Env is the host's environment; nil means the server's own.
 	Env []string
-	// Timeout overrides SESSION_HOST_START_TIMEOUT.
+	// Timeout overrides HOST_START_TIMEOUT.
 	Timeout time.Duration
 }
 
-// SpawnedHost is a running host started by SpawnSessionHost.
+// SpawnedHost is a running host started by SpawnHost.
 type SpawnedHost struct {
 	ID     string
 	Socket string
@@ -79,23 +79,23 @@ type SpawnedHost struct {
 	Exited <-chan struct{}
 }
 
-// SpawnSessionHost starts a session host for spec, in its own session
+// SpawnHost starts a session host for spec, in its own session
 // (setsid) so it leaves the server's process group, and returns once the
 // host is listening on its socket and has answered a hello on the owner
 // connection. An empty spec.ID gets a new one and an empty spec.Socket the
-// default path for it (SessionSocketPath).
-func SpawnSessionHost(spec SessionHostSpec, opts SessionHostSpawnOptions) (*SpawnedHost, error) {
+// default path for it (SocketPath).
+func SpawnHost(spec HostSpec, opts SpawnOptions) (*SpawnedHost, error) {
 	var err error
 	if spec.ID == "" {
-		if spec.ID, err = newSessionID(); err != nil {
+		if spec.ID, err = NewID(); err != nil {
 			return nil, fmt.Errorf("session id: %w", err)
 		}
 	}
-	if !ValidSessionID(spec.ID) {
+	if !ValidID(spec.ID) {
 		return nil, fmt.Errorf("invalid session id %q", spec.ID)
 	}
 	if spec.Socket == "" {
-		if spec.Socket, err = SessionSocketPath(spec.ID); err != nil {
+		if spec.Socket, err = SocketPath(spec.ID); err != nil {
 			return nil, err
 		}
 	}
@@ -119,7 +119,7 @@ func SpawnSessionHost(spec SessionHostSpec, opts SessionHostSpawnOptions) (*Spaw
 	args = append(append([]string(nil), args...), "--id", spec.ID)
 	timeout := opts.Timeout
 	if timeout <= 0 {
-		timeout = SESSION_HOST_START_TIMEOUT
+		timeout = HOST_START_TIMEOUT
 	}
 
 	ours, theirs, err := socketPair()
@@ -188,11 +188,11 @@ func SpawnSessionHost(spec SessionHostSpec, opts SessionHostSpawnOptions) (*Spaw
 	}, nil
 }
 
-// hostHandshake is SessionHandshake for a host that may have failed to
+// hostHandshake is Handshake for a host that may have failed to
 // start: such a host sends an error message and exits without reading, so
 // the hello may fail to send while the error is still waiting to be read.
 func hostHandshake(conn net.Conn) (HelloReplyMsg, error) {
-	enc, dec := NewSessionEncoder(conn), NewSessionDecoder(conn)
+	enc, dec := NewEncoder(conn), NewDecoder(conn)
 	sendErr := enc.Send(HelloMsg{Version: ProtocolVersion})
 	msg, err := dec.Next()
 	if err != nil {
@@ -234,11 +234,11 @@ func socketPair() (*os.File, *os.File, error) {
 	return os.NewFile(uintptr(fds[0]), "session-host-owner"), os.NewFile(uintptr(fds[1]), "session-host-owner"), nil
 }
 
-// RunSessionHostProcess is the `b3tty session-host` process: it reads a
-// SessionHostSpec from stdin, takes its owner connection from fd 3, starts
+// RunHostProcess is the `b3tty session-host` process: it reads a
+// HostSpec from stdin, takes its owner connection from fd 3, starts
 // the session, and serves it on the spec's socket until it ends. It returns
 // the process exit status. It loads no config, themes or plugins.
-func RunSessionHostProcess() int {
+func RunHostProcess() int {
 	hardenSessionHost()
 
 	// The owner connection first, so a failure below can be reported on it.
@@ -257,12 +257,12 @@ func RunSessionHostProcess() int {
 	}
 	fail := func(format string, args ...any) int {
 		_ = owner.SetWriteDeadline(time.Now().Add(time.Second))
-		_ = NewSessionEncoder(owner).Send(ErrorMsg{Message: fmt.Sprintf(format, args...)})
+		_ = NewEncoder(owner).Send(ErrorMsg{Message: fmt.Sprintf(format, args...)})
 		_ = owner.Close()
 		return 1
 	}
 
-	var spec SessionHostSpec
+	var spec HostSpec
 	dec := json.NewDecoder(io.LimitReader(os.Stdin, maxSessionHostSpec))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&spec); err != nil {
@@ -271,13 +271,13 @@ func RunSessionHostProcess() int {
 	if err := redirectStdioToDevNull(); err != nil {
 		return fail("redirect stdio: %v", err)
 	}
-	if !ValidSessionID(spec.ID) {
+	if !ValidID(spec.ID) {
 		return fail("invalid session id %q", spec.ID)
 	}
 	if id, ok := sessionHostArgID(os.Args); ok && id != spec.ID {
 		return fail("--id %s does not match the spec's session id %s", id, spec.ID)
 	}
-	if spec.Mode != SessionQuick && spec.Mode != SessionPersistent {
+	if spec.Mode != ModeQuick && spec.Mode != ModePersistent {
 		return fail("invalid session mode %d", int(spec.Mode))
 	}
 
@@ -285,7 +285,7 @@ func RunSessionHostProcess() int {
 	if err != nil {
 		return fail("listen: %v", err)
 	}
-	sess, err := newLocalSession(SessionOptions{
+	sess, err := newLocalSession(LocalOptions{
 		ID:      spec.ID,
 		Mode:    spec.Mode,
 		Profile: spec.Profile,
@@ -306,7 +306,7 @@ func RunSessionHostProcess() int {
 		_ = sess.Kill()
 	}()
 
-	err = ServeSessionHost(ln, sess, SessionHostConfig{
+	err = ServeHost(ln, sess, HostConfig{
 		Mode:      spec.Mode,
 		Nickname:  spec.Nickname,
 		Profile:   spec.ProfileName,
@@ -337,7 +337,7 @@ func hardenSessionHost() {
 	_ = syscall.Setrlimit(syscall.RLIMIT_CORE, &syscall.Rlimit{Cur: 0, Max: 0})
 	disableDumpable()
 	if os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(SESSION_HOST_MEMORY_LIMIT)
+		debug.SetMemoryLimit(HOST_MEMORY_LIMIT)
 	}
 }
 

@@ -1,4 +1,4 @@
-package src
+package session
 
 import (
 	"net"
@@ -14,10 +14,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// dialRemote connects a RemoteSession to h and closes it when the test ends.
-func dialRemote(t *testing.T, h *testHost) *RemoteSession {
+// dialRemote connects a Remote to h and closes it when the test ends.
+func dialRemote(t *testing.T, h *testHost) *Remote {
 	t.Helper()
-	rs, hello, err := DialRemoteSession(h.socket)
+	rs, hello, err := DialRemote(h.socket)
 	require.NoError(t, err)
 	assert.Equal(t, "0badcafe", hello.ID)
 	assert.Equal(t, "0badcafe", rs.ID())
@@ -43,7 +43,7 @@ func bufferedOutput(s *localSession) string {
 
 func TestRemoteSession(t *testing.T) {
 	t.Run("attach returns the replay, then live output, with nothing repeated", func(t *testing.T) {
-		h := startTestHost(t, SessionPersistent, "echo earlymarker; exec cat")
+		h := startTestHost(t, ModePersistent, "echo earlymarker; exec cat")
 		require.Eventually(t, func() bool { return strings.Contains(bufferedOutput(h.sess), "earlymarker") },
 			hostWait, 5*time.Millisecond)
 		rs := dialRemote(t, h)
@@ -62,7 +62,7 @@ func TestRemoteSession(t *testing.T) {
 	})
 
 	t.Run("input reaches the pty", func(t *testing.T) {
-		h := startTestHost(t, SessionQuick, "cat")
+		h := startTestHost(t, ModeQuick, "cat")
 		rs := dialRemote(t, h)
 		var out collector
 		_, err := rs.Attach(&out)
@@ -73,7 +73,7 @@ func TestRemoteSession(t *testing.T) {
 	})
 
 	t.Run("resize resizes the pty", func(t *testing.T) {
-		h := startTestHost(t, SessionPersistent, "cat")
+		h := startTestHost(t, ModePersistent, "cat")
 		rs := dialRemote(t, h)
 		require.NoError(t, rs.Resize(100, 40))
 		c := dialHost(t, h.socket)
@@ -84,7 +84,7 @@ func TestRemoteSession(t *testing.T) {
 	})
 
 	t.Run("detach stops output and the session keeps running", func(t *testing.T) {
-		h := startTestHost(t, SessionPersistent, "cat")
+		h := startTestHost(t, ModePersistent, "cat")
 		rs := dialRemote(t, h)
 		var first collector
 		_, err := rs.Attach(&first)
@@ -111,7 +111,7 @@ func TestRemoteSession(t *testing.T) {
 	})
 
 	t.Run("re-attach on the same connection moves output to the new target", func(t *testing.T) {
-		h := startTestHost(t, SessionPersistent, "cat")
+		h := startTestHost(t, ModePersistent, "cat")
 		rs := dialRemote(t, h)
 		var a, b collector
 		_, err := rs.Attach(&a)
@@ -125,7 +125,7 @@ func TestRemoteSession(t *testing.T) {
 	})
 
 	t.Run("kill ends the session with exit code -1", func(t *testing.T) {
-		h := startTestHost(t, SessionPersistent, "cat")
+		h := startTestHost(t, ModePersistent, "cat")
 		rs := dialRemote(t, h)
 		require.NoError(t, rs.Kill())
 		waitDone(t, rs)
@@ -135,7 +135,7 @@ func TestRemoteSession(t *testing.T) {
 	})
 
 	t.Run("reports the shell's exit code", func(t *testing.T) {
-		h := startTestHost(t, SessionPersistent, "/bin/sh")
+		h := startTestHost(t, ModePersistent, "/bin/sh")
 		rs := dialRemote(t, h)
 		assert.Equal(t, -1, rs.ExitCode(), "no exit code while running")
 		_, err := rs.Write([]byte("exit 7\n"))
@@ -154,12 +154,12 @@ func TestRemoteSession(t *testing.T) {
 		ln, err := net.Listen("unix", socket)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = ln.Close() })
-		go fakeSessionHost(ln, func(enc *SessionEncoder, msg SessionMessage) {
+		go fakeSessionHost(ln, func(enc *Encoder, msg Message) {
 			if _, ok := msg.(AttachMsg); ok {
 				_ = enc.Send(ErrorMsg{Message: "attach: nope"})
 			}
 		}, ProtocolVersion)
-		rs, _, err := DialRemoteSession(socket)
+		rs, _, err := DialRemote(socket)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = rs.Close() })
 		_, err = rs.Attach(&collector{})
@@ -172,7 +172,7 @@ func TestRemoteSession(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = ln.Close() })
 		go fakeSessionHost(ln, nil, ProtocolVersion+1)
-		rs, hello, err := DialRemoteSession(socket)
+		rs, hello, err := DialRemote(socket)
 		require.Error(t, err)
 		assert.True(t, IsVersionMismatch(err))
 		assert.Nil(t, rs)
@@ -180,20 +180,20 @@ func TestRemoteSession(t *testing.T) {
 	})
 
 	t.Run("a missing socket is an error", func(t *testing.T) {
-		_, _, err := DialRemoteSession(filepath.Join(shortTempDir(t), "gone.sock"))
+		_, _, err := DialRemote(filepath.Join(shortTempDir(t), "gone.sock"))
 		assert.Error(t, err)
 	})
 }
 
 // fakeSessionHost accepts one connection, answers its hello with version, and
 // passes every later message to handle.
-func fakeSessionHost(ln net.Listener, handle func(*SessionEncoder, SessionMessage), version int) {
+func fakeSessionHost(ln net.Listener, handle func(*Encoder, Message), version int) {
 	conn, err := ln.Accept()
 	if err != nil {
 		return
 	}
 	defer conn.Close()
-	enc, dec := NewSessionEncoder(conn), NewSessionDecoder(conn)
+	enc, dec := NewEncoder(conn), NewDecoder(conn)
 	for {
 		msg, err := dec.Next()
 		if err != nil {
@@ -211,9 +211,9 @@ func fakeSessionHost(ln net.Listener, handle func(*SessionEncoder, SessionMessag
 
 // TestRemoteSessionHostDies kills a real host process mid-session.
 func TestRemoteSessionHostDies(t *testing.T) {
-	host, err := realHostSpawner(t)(SessionHostSpec{
+	host, err := realHostSpawner(t)(HostSpec{
 		ID:      "dead0001",
-		Mode:    SessionPersistent,
+		Mode:    ModePersistent,
 		Profile: profile.Profile{Shell: "cat"},
 		Cols:    80,
 		Rows:    24,

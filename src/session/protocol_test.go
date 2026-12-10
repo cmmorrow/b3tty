@@ -1,4 +1,4 @@
-package src
+package session
 
 import (
 	"bytes"
@@ -15,16 +15,16 @@ import (
 
 // pipeCodec returns an encoder on one end of a net.Pipe and a decoder on
 // the other.
-func pipeCodec(t *testing.T) (*SessionEncoder, *SessionDecoder, net.Conn, net.Conn) {
+func pipeCodec(t *testing.T) (*Encoder, *Decoder, net.Conn, net.Conn) {
 	t.Helper()
 	a, b := net.Pipe()
 	t.Cleanup(func() { a.Close(); b.Close() })
-	return NewSessionEncoder(a), NewSessionDecoder(b), a, b
+	return NewEncoder(a), NewDecoder(b), a, b
 }
 
 // sendAsync sends msg from a goroutine (net.Pipe writes block until read)
 // and returns a channel carrying Send's error.
-func sendAsync(enc *SessionEncoder, msg SessionMessage) <-chan error {
+func sendAsync(enc *Encoder, msg Message) <-chan error {
 	errc := make(chan error, 1)
 	go func() { errc <- enc.Send(msg) }()
 	return errc
@@ -47,14 +47,14 @@ func frameHeader(t FrameType, n uint32) []byte {
 
 func TestSessionProtocolRoundTrip(t *testing.T) {
 	created := time.Date(2026, 11, 24, 9, 30, 0, 0, time.UTC)
-	msgs := []SessionMessage{
+	msgs := []Message{
 		HelloMsg{Version: ProtocolVersion},
 		HelloReplyMsg{
 			Version: ProtocolVersion, ID: "7f3a0c21", Nickname: "build",
-			Mode: SessionPersistent, Profile: "default", PID: 48211,
+			Mode: ModePersistent, Profile: "default", PID: 48211,
 			Cols: 120, Rows: 40, CreatedAt: created, Attached: true,
 		},
-		HelloReplyMsg{Version: ProtocolVersion, ID: "00000001", Mode: SessionQuick, CreatedAt: created},
+		HelloReplyMsg{Version: ProtocolVersion, ID: "00000001", Mode: ModeQuick, CreatedAt: created},
 		AttachMsg{},
 		AttachedMsg{Replay: []byte("\x1b[?1049h$ ls\r\n"), AltScreen: true},
 		AttachedMsg{Replay: []byte{}, AltScreen: false},
@@ -90,7 +90,7 @@ func TestSessionProtocolBinaryPayloads(t *testing.T) {
 		all[i] = byte(i)
 	}
 	big := bytes.Repeat(all, DEFAULT_REPLAY_BUFFER_SIZE/len(all))
-	cases := []SessionMessage{
+	cases := []Message{
 		InputMsg{}, OutputMsg{},
 		InputMsg(all), OutputMsg(all),
 		InputMsg{0}, OutputMsg{0xff},
@@ -130,7 +130,7 @@ func TestSessionProtocolBinaryPayloads(t *testing.T) {
 
 func TestSessionProtocolSendRejectsOversizedPayload(t *testing.T) {
 	var buf bytes.Buffer
-	enc := NewSessionEncoder(&buf)
+	enc := NewEncoder(&buf)
 	err := enc.Send(OutputMsg(make([]byte, MaxFramePayload+1)))
 	if !errors.Is(err, ErrFrameTooLarge) {
 		t.Fatalf("Send: got %v, want ErrFrameTooLarge", err)
@@ -146,7 +146,7 @@ func TestSessionProtocolSendRejectsOversizedPayload(t *testing.T) {
 
 func TestSessionProtocolSendRejectsOversizedReplay(t *testing.T) {
 	var buf bytes.Buffer
-	enc := NewSessionEncoder(&buf)
+	enc := NewEncoder(&buf)
 	// The flags byte counts toward the payload, so a replay of
 	// MaxFramePayload bytes is one too many.
 	err := enc.Send(AttachedMsg{Replay: make([]byte, MaxFramePayload)})
@@ -163,7 +163,7 @@ func TestSessionProtocolSendRejectsOversizedReplay(t *testing.T) {
 
 func TestSessionProtocolRejectsOversizedLengthWithoutAllocating(t *testing.T) {
 	_, _, w, r := pipeCodec(t)
-	dec := NewSessionDecoder(r)
+	dec := NewDecoder(r)
 	// Only the header is sent: a decoder that tried to read the payload
 	// would block forever.
 	writeAsync(w, frameHeader(FrameOutput, 0xffffffff))
@@ -177,7 +177,7 @@ func TestSessionProtocolRejectsOversizedLengthWithoutAllocating(t *testing.T) {
 	runtime.GC()
 	runtime.ReadMemStats(&before)
 	for range 100 {
-		_, err := NewSessionDecoder(bytes.NewReader(header)).Next()
+		_, err := NewDecoder(bytes.NewReader(header)).Next()
 		if !errors.Is(err, ErrFrameTooLarge) {
 			t.Fatalf("Next: got %v, want ErrFrameTooLarge", err)
 		}
@@ -203,7 +203,7 @@ func TestSessionProtocolTruncated(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, _, w, r := pipeCodec(t)
 			writeAsync(w, tc.data)
-			_, err := NewSessionDecoder(r).Next()
+			_, err := NewDecoder(r).Next()
 			if !errors.Is(err, ErrTruncatedFrame) || !errors.Is(err, io.ErrUnexpectedEOF) {
 				t.Fatalf("got %v, want ErrTruncatedFrame", err)
 			}
@@ -214,7 +214,7 @@ func TestSessionProtocolTruncated(t *testing.T) {
 func TestSessionProtocolCleanEOF(t *testing.T) {
 	_, _, w, r := pipeCodec(t)
 	writeAsync(w, frameHeader(FrameKill, 0))
-	dec := NewSessionDecoder(r)
+	dec := NewDecoder(r)
 	if msg, err := dec.Next(); err != nil || msg != (KillMsg{}) {
 		t.Fatalf("first Next: %v, %v", msg, err)
 	}
@@ -229,7 +229,7 @@ func TestSessionProtocolUnknownType(t *testing.T) {
 		// The length is huge too: the type is checked first, and nothing
 		// past the header is read.
 		writeAsync(w, frameHeader(typ, 0xffffffff))
-		_, err := NewSessionDecoder(r).Next()
+		_, err := NewDecoder(r).Next()
 		if !errors.Is(err, ErrUnknownFrameType) {
 			t.Errorf("type %d: got %v, want ErrUnknownFrameType", typ, err)
 		}
@@ -261,7 +261,7 @@ func TestSessionProtocolMalformedPayload(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, _, w, r := pipeCodec(t)
 			writeAsync(w, append(frameHeader(tc.typ, uint32(len(tc.payload))), tc.payload...))
-			_, err := NewSessionDecoder(r).Next()
+			_, err := NewDecoder(r).Next()
 			if !errors.Is(err, ErrMalformedPayload) {
 				t.Fatalf("got %v, want ErrMalformedPayload", err)
 			}
@@ -273,17 +273,17 @@ func TestSessionProtocolIgnoresUnknownJSONFields(t *testing.T) {
 	_, _, w, r := pipeCodec(t)
 	payload := `{"cols":80,"rows":24,"pixels":true}`
 	writeAsync(w, append(frameHeader(FrameResize, uint32(len(payload))), payload...))
-	msg, err := NewSessionDecoder(r).Next()
+	msg, err := NewDecoder(r).Next()
 	if err != nil || msg != (ResizeMsg{Cols: 80, Rows: 24}) {
 		t.Fatalf("got %v, %v", msg, err)
 	}
 }
 
 // fakeHost answers one hello with reply.
-func fakeHost(t *testing.T, conn net.Conn, reply SessionMessage) {
+func fakeHost(t *testing.T, conn net.Conn, reply Message) {
 	t.Helper()
 	go func() {
-		dec := NewSessionDecoder(conn)
+		dec := NewDecoder(conn)
 		msg, err := dec.Next()
 		if err != nil {
 			return
@@ -291,18 +291,18 @@ func fakeHost(t *testing.T, conn net.Conn, reply SessionMessage) {
 		if _, ok := msg.(HelloMsg); !ok {
 			return
 		}
-		_ = NewSessionEncoder(conn).Send(reply)
+		_ = NewEncoder(conn).Send(reply)
 	}()
 }
 
 func TestSessionHandshake(t *testing.T) {
 	a, b := net.Pipe()
 	t.Cleanup(func() { a.Close(); b.Close() })
-	want := HelloReplyMsg{Version: ProtocolVersion, ID: "7f3a0c21", Mode: SessionQuick, PID: 7}
+	want := HelloReplyMsg{Version: ProtocolVersion, ID: "7f3a0c21", Mode: ModeQuick, PID: 7}
 	fakeHost(t, b, want)
-	got, err := SessionHandshake(NewSessionEncoder(a), NewSessionDecoder(a))
+	got, err := Handshake(NewEncoder(a), NewDecoder(a))
 	if err != nil {
-		t.Fatalf("SessionHandshake: %v", err)
+		t.Fatalf("Handshake: %v", err)
 	}
 	if got != want {
 		t.Errorf("got %#v, want %#v", got, want)
@@ -314,7 +314,7 @@ func TestSessionHandshakeVersionMismatch(t *testing.T) {
 	t.Cleanup(func() { a.Close(); b.Close() })
 	old := HelloReplyMsg{Version: ProtocolVersion + 1, ID: "7f3a0c21", PID: 48211}
 	fakeHost(t, b, old)
-	got, err := SessionHandshake(NewSessionEncoder(a), NewSessionDecoder(a))
+	got, err := Handshake(NewEncoder(a), NewDecoder(a))
 	if !IsVersionMismatch(err) {
 		t.Fatalf("got %v, want a version mismatch", err)
 	}
@@ -331,7 +331,7 @@ func TestSessionHandshakeVersionMismatch(t *testing.T) {
 func TestSessionHandshakeErrors(t *testing.T) {
 	cases := []struct {
 		name  string
-		reply SessionMessage
+		reply Message
 	}{
 		{"error reply", ErrorMsg{Message: "busy"}},
 		{"wrong message", OutputMsg("$ ")},
@@ -341,7 +341,7 @@ func TestSessionHandshakeErrors(t *testing.T) {
 			a, b := net.Pipe()
 			t.Cleanup(func() { a.Close(); b.Close() })
 			fakeHost(t, b, tc.reply)
-			_, err := SessionHandshake(NewSessionEncoder(a), NewSessionDecoder(a))
+			_, err := Handshake(NewEncoder(a), NewDecoder(a))
 			if err == nil || IsVersionMismatch(err) {
 				t.Fatalf("got %v, want a non-mismatch error", err)
 			}
@@ -353,20 +353,20 @@ func TestSessionHandshakeErrors(t *testing.T) {
 }
 
 func TestSessionModeText(t *testing.T) {
-	for _, m := range []SessionMode{SessionQuick, SessionPersistent} {
+	for _, m := range []Mode{ModeQuick, ModePersistent} {
 		b, err := m.MarshalText()
 		if err != nil {
 			t.Fatalf("MarshalText(%v): %v", m, err)
 		}
-		var got SessionMode
+		var got Mode
 		if err := got.UnmarshalText(b); err != nil || got != m {
 			t.Errorf("UnmarshalText(%q) = %v, %v", b, got, err)
 		}
 	}
-	if _, err := SessionMode(7).MarshalText(); err == nil {
+	if _, err := Mode(7).MarshalText(); err == nil {
 		t.Error("MarshalText accepted an invalid mode")
 	}
-	if err := NewSessionEncoder(io.Discard).Send(HelloReplyMsg{Mode: SessionMode(7)}); err == nil {
+	if err := NewEncoder(io.Discard).Send(HelloReplyMsg{Mode: Mode(7)}); err == nil {
 		t.Error("Send accepted a hello reply with an invalid mode")
 	}
 }

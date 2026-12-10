@@ -1,4 +1,4 @@
-package src
+package session
 
 import (
 	"encoding/json"
@@ -14,10 +14,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func testRecord(id string) SessionRecord {
-	return SessionRecord{
+func testRecord(id string) Record {
+	return Record{
 		ID:        id,
-		Mode:      SessionPersistent,
+		Mode:      ModePersistent,
 		Socket:    "/tmp/b3/" + id + ".sock",
 		PID:       4242,
 		CreatedAt: 1795414896,
@@ -32,7 +32,7 @@ func TestSessionRecord(t *testing.T) {
 		require.NoError(t, writeSessionRecord(dir, rec))
 		got, err := readSessionRecord(sessionRecordPath(dir, "0a1b2c3d"))
 		require.NoError(t, err)
-		rec.Version = SESSION_RECORD_VERSION
+		rec.Version = RECORD_VERSION
 		assert.Equal(t, rec, got)
 
 		data, err := os.ReadFile(sessionRecordPath(dir, "0a1b2c3d"))
@@ -47,7 +47,7 @@ func TestSessionRecord(t *testing.T) {
 	t.Run("omits the token of a quick session", func(t *testing.T) {
 		dir := t.TempDir()
 		rec := testRecord("0a1b2c3d")
-		rec.Mode, rec.Token = SessionQuick, ""
+		rec.Mode, rec.Token = ModeQuick, ""
 		require.NoError(t, writeSessionRecord(dir, rec))
 		data, err := os.ReadFile(sessionRecordPath(dir, "0a1b2c3d"))
 		require.NoError(t, err)
@@ -155,8 +155,8 @@ func TestSessionRecord(t *testing.T) {
 
 	t.Run("newSessionRecord stores Unix seconds", func(t *testing.T) {
 		at := time.Unix(1795414896, 500)
-		rec := newSessionRecord(SessionInfo{ID: "0a1b2c3d", Mode: SessionQuick, Socket: "/s", PID: 3, CreatedAt: at}, "")
+		rec := newSessionRecord(Info{ID: "0a1b2c3d", Mode: ModeQuick, Socket: "/s", PID: 3, CreatedAt: at}, "")
 		assert.Equal(t, int64(1795414896), rec.CreatedAt)
-		assert.Equal(t, SESSION_RECORD_VERSION, rec.Version)
+		assert.Equal(t, RECORD_VERSION, rec.Version)
 	})
 }

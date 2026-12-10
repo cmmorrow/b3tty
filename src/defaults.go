@@ -32,8 +32,6 @@ const SHOW_MENUBAR_VISIBLE = "visible"
 const SHOW_MENUBAR_DISABLE = "disable"
 const BUFFER_SIZE = 4096
 
-// DEFAULT_REPLAY_BUFFER_SIZE caps a persistent session's replay buffer, in bytes.
-const DEFAULT_REPLAY_BUFFER_SIZE = 1 << 20
 const MAX_REQUEST_BODY_SIZE = 4096
 const CONFIG_FILE_NAME = "conf.yaml"
 const LOCK_FILE_NAME = "b3tty.lock"

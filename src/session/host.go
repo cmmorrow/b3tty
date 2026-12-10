@@ -1,4 +1,4 @@
-package src
+package session
 
 import (
 	"errors"
@@ -18,23 +18,23 @@ import (
 )
 
 // A session host is a process that owns one Session and serves the session
-// protocol (session_protocol.go) on a Unix socket, so the session can
-// outlive the server and be re-attached. ServeSessionHost is its logic and
-// takes any listener, so tests run it in-process; RunSessionHostProcess
-// (session_host_process.go) wraps it as the `b3tty session-host` process.
+// protocol (protocol.go) on a Unix socket, so the session can
+// outlive the server and be re-attached. ServeHost is its logic and
+// takes any listener, so tests run it in-process; RunHostProcess
+// (host_process.go) wraps it as the `b3tty session-host` process.
 
-// SESSION_SOCKET_TOUCH_INTERVAL is how often a host refreshes its socket's
+// SOCKET_TOUCH_INTERVAL is how often a host refreshes its socket's
 // mtime, so temp-directory cleaners don't delete it.
-const SESSION_SOCKET_TOUCH_INTERVAL = time.Hour
+const SOCKET_TOUCH_INTERVAL = time.Hour
 
-// SESSION_HOST_WRITE_TIMEOUT bounds one frame written to a host connection.
+// HOST_WRITE_TIMEOUT bounds one frame written to a host connection.
 // A connection that can't take a frame in that time is closed: otherwise a
 // stalled reader would block the pty reader and, through it, the shell.
-const SESSION_HOST_WRITE_TIMEOUT = 10 * time.Second
+const HOST_WRITE_TIMEOUT = 10 * time.Second
 
-// SessionHostConfig describes the session a host serves.
-type SessionHostConfig struct {
-	Mode SessionMode
+// HostConfig describes the session a host serves.
+type HostConfig struct {
+	Mode Mode
 	// Nickname is the initial nickname; rename changes it.
 	Nickname string
 	// Profile is the name of the profile the session started from.
@@ -48,9 +48,9 @@ type SessionHostConfig struct {
 	// if the server is SIGKILLed; quick mode requires it. A persistent host
 	// treats it like any other connection.
 	Owner net.Conn
-	// TouchInterval overrides SESSION_SOCKET_TOUCH_INTERVAL.
+	// TouchInterval overrides SOCKET_TOUCH_INTERVAL.
 	TouchInterval time.Duration
-	// WriteTimeout overrides SESSION_HOST_WRITE_TIMEOUT.
+	// WriteTimeout overrides HOST_WRITE_TIMEOUT.
 	WriteTimeout time.Duration
 }
 
@@ -62,7 +62,7 @@ type screenAttacher interface {
 
 type sessionHost struct {
 	sess Session
-	cfg  SessionHostConfig
+	cfg  HostConfig
 	ln   net.Listener
 
 	mu       sync.Mutex // guards the fields below
@@ -81,23 +81,23 @@ type sessionHost struct {
 type hostConn struct {
 	h     *sessionHost
 	conn  net.Conn
-	enc   *SessionEncoder
+	enc   *Encoder
 	owner bool
 }
 
-// ServeSessionHost serves sess on ln until the session ends: through its
+// ServeHost serves sess on ln until the session ends: through its
 // shell exiting, a kill message, or (quick mode) the owner connection
 // closing. It then sends exited to every connection, closes them and ln,
 // and removes ln's socket file. It returns once all of that is done.
-func ServeSessionHost(ln net.Listener, sess Session, cfg SessionHostConfig) error {
-	if cfg.Mode == SessionQuick && cfg.Owner == nil {
+func ServeHost(ln net.Listener, sess Session, cfg HostConfig) error {
+	if cfg.Mode == ModeQuick && cfg.Owner == nil {
 		return errors.New("session host: a quick session needs an owner connection")
 	}
 	if cfg.TouchInterval <= 0 {
-		cfg.TouchInterval = SESSION_SOCKET_TOUCH_INTERVAL
+		cfg.TouchInterval = SOCKET_TOUCH_INTERVAL
 	}
 	if cfg.WriteTimeout <= 0 {
-		cfg.WriteTimeout = SESSION_HOST_WRITE_TIMEOUT
+		cfg.WriteTimeout = HOST_WRITE_TIMEOUT
 	}
 	h := &sessionHost{
 		sess:     sess,
@@ -184,12 +184,12 @@ func (h *sessionHost) addConn(conn net.Conn, owner bool) {
 	if h.closing {
 		h.mu.Unlock()
 		_ = conn.Close()
-		if owner && h.cfg.Mode == SessionQuick {
+		if owner && h.cfg.Mode == ModeQuick {
 			_ = h.sess.Kill()
 		}
 		return
 	}
-	c := &hostConn{h: h, conn: conn, enc: NewSessionEncoder(conn), owner: owner}
+	c := &hostConn{h: h, conn: conn, enc: NewEncoder(conn), owner: owner}
 	h.conns[c] = struct{}{}
 	h.wg.Add(1)
 	h.mu.Unlock()
@@ -198,7 +198,7 @@ func (h *sessionHost) addConn(conn net.Conn, owner bool) {
 
 // send writes one frame with a write deadline. A failed write may leave a
 // partial frame behind, so the connection is closed.
-func (c *hostConn) send(msg SessionMessage) error {
+func (c *hostConn) send(msg Message) error {
 	_ = c.conn.SetWriteDeadline(time.Now().Add(c.h.cfg.WriteTimeout))
 	if err := c.enc.Send(msg); err != nil {
 		_ = c.conn.Close()
@@ -223,12 +223,12 @@ func (c *hostConn) serve() {
 			h.sess.Detach()
 		}
 		h.mu.Unlock()
-		if c.owner && h.cfg.Mode == SessionQuick {
+		if c.owner && h.cfg.Mode == ModeQuick {
 			_ = h.sess.Kill()
 		}
 	}()
 
-	dec := NewSessionDecoder(c.conn)
+	dec := NewDecoder(c.conn)
 	for {
 		msg, err := dec.Next()
 		if err != nil {
@@ -384,9 +384,9 @@ func (w *attachWriter) sendOutput(p []byte) error {
 // sessionIDPattern matches a session id: 8 lowercase hex characters.
 var sessionIDPattern = regexp.MustCompile(`^[0-9a-f]{8}$`)
 
-// ValidSessionID reports whether id is a well-formed session id. Ids become
+// ValidID reports whether id is a well-formed session id. Ids become
 // file names, so anything else is rejected.
-func ValidSessionID(id string) bool { return sessionIDPattern.MatchString(id) }
+func ValidID(id string) bool { return sessionIDPattern.MatchString(id) }
 
 // sunPathMax is the size of sockaddr_un's sun_path on goos, including the
 // trailing NUL.
@@ -421,7 +421,7 @@ type socketPlacement struct {
 // that's too long for sun_path, a private directory under $XDG_RUNTIME_DIR
 // (Linux, when set) or the temp directory. It touches no files.
 func sessionSocketPlacement(env socketPlacement, id string) (path, dir string, err error) {
-	if !ValidSessionID(id) {
+	if !ValidID(id) {
 		return "", "", fmt.Errorf("invalid session id %q", id)
 	}
 	name := id + ".sock"
@@ -444,10 +444,10 @@ func sessionSocketPlacement(env socketPlacement, id string) (path, dir string, e
 	return path, dir, nil
 }
 
-// SessionSocketPath returns the socket path for session id, creating its
+// SocketPath returns the socket path for session id, creating its
 // directory (0700) if needed. Callers store it, since it may not be in the
 // default directory.
-func SessionSocketPath(id string) (string, error) {
+func SocketPath(id string) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err

@@ -1,4 +1,4 @@
-package src
+package session
 
 import (
 	"errors"
@@ -13,24 +13,24 @@ import (
 	"github.com/cmmorrow/b3tty/src/logger"
 )
 
-// REMOTE_SESSION_ATTACH_TIMEOUT bounds how long Attach waits for a host's
+// REMOTE_ATTACH_TIMEOUT bounds how long Attach waits for a host's
 // attached reply.
-const REMOTE_SESSION_ATTACH_TIMEOUT = 10 * time.Second
+const REMOTE_ATTACH_TIMEOUT = 10 * time.Second
 
-// REMOTE_SESSION_WRITE_TIMEOUT bounds one frame written to a host. A host
+// REMOTE_WRITE_TIMEOUT bounds one frame written to a host. A host
 // that can't take a frame in that time is treated as hung and its
 // connection is closed.
-const REMOTE_SESSION_WRITE_TIMEOUT = 10 * time.Second
+const REMOTE_WRITE_TIMEOUT = 10 * time.Second
 
-// RemoteSession is a Session whose pty lives in a session host process. It
-// speaks the session protocol (session_protocol.go) over one connection to
+// Remote is a Session whose pty lives in a session host process. It
+// speaks the session protocol (protocol.go) over one connection to
 // the host, which one goroutine reads for the session's whole life: the
 // host closes a connection that stops reading.
-type RemoteSession struct {
+type Remote struct {
 	id    string
 	hello HelloReplyMsg
 	conn  net.Conn
-	enc   *SessionEncoder
+	enc   *Encoder
 
 	sendMu   sync.Mutex // serializes frames with their write deadline
 	attachMu sync.Mutex // one Attach at a time
@@ -57,24 +57,24 @@ type remoteAttachReply struct {
 	err       error
 }
 
-// DialRemoteSession connects to the host listening on socket and does the
+// DialRemote connects to the host listening on socket and does the
 // hello. A host speaking another protocol version returns its hello reply
 // (for its pid and id) with an error that satisfies IsVersionMismatch; the
 // connection is closed, since the two can't talk, so such a host can only
 // be killed by pid.
-func DialRemoteSession(socket string) (*RemoteSession, HelloReplyMsg, error) {
-	return dialRemoteSession(socket, SESSION_HOST_START_TIMEOUT)
+func DialRemote(socket string) (*Remote, HelloReplyMsg, error) {
+	return dialRemoteSession(socket, HOST_START_TIMEOUT)
 }
 
-// dialRemoteSession is DialRemoteSession with a timeout for the connect
+// dialRemoteSession is DialRemote with a timeout for the connect
 // and the hello together.
-func dialRemoteSession(socket string, timeout time.Duration) (*RemoteSession, HelloReplyMsg, error) {
+func dialRemoteSession(socket string, timeout time.Duration) (*Remote, HelloReplyMsg, error) {
 	conn, err := net.DialTimeout("unix", socket, timeout)
 	if err != nil {
 		return nil, HelloReplyMsg{}, err
 	}
 	_ = conn.SetDeadline(time.Now().Add(timeout))
-	hello, err := SessionHandshake(NewSessionEncoder(conn), NewSessionDecoder(conn))
+	hello, err := Handshake(NewEncoder(conn), NewDecoder(conn))
 	if err != nil {
 		_ = conn.Close()
 		return nil, hello, err
@@ -85,12 +85,12 @@ func dialRemoteSession(socket string, timeout time.Duration) (*RemoteSession, He
 
 // newRemoteSession wraps a connection that has completed the hello, such as
 // SpawnedHost.Conn, and starts reading it.
-func newRemoteSession(conn net.Conn, hello HelloReplyMsg) *RemoteSession {
-	s := &RemoteSession{
+func newRemoteSession(conn net.Conn, hello HelloReplyMsg) *Remote {
+	s := &Remote{
 		id:       hello.ID,
 		hello:    hello,
 		conn:     conn,
-		enc:      NewSessionEncoder(conn),
+		enc:      NewEncoder(conn),
 		done:     make(chan struct{}),
 		exitCode: -1,
 	}
@@ -98,14 +98,14 @@ func newRemoteSession(conn net.Conn, hello HelloReplyMsg) *RemoteSession {
 	return s
 }
 
-func (s *RemoteSession) ID() string { return s.id }
+func (s *Remote) ID() string { return s.id }
 
 // Hello is the host's hello reply from when the session connected.
-func (s *RemoteSession) Hello() HelloReplyMsg { return s.hello }
+func (s *Remote) Hello() HelloReplyMsg { return s.hello }
 
 // send writes one frame. A failed write may leave a partial frame behind,
 // so it closes the connection, which ends the session's read loop.
-func (s *RemoteSession) send(msg SessionMessage) error {
+func (s *Remote) send(msg Message) error {
 	select {
 	case <-s.done:
 		return fmt.Errorf("session %s: %w", s.id, os.ErrClosed)
@@ -113,7 +113,7 @@ func (s *RemoteSession) send(msg SessionMessage) error {
 	}
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
-	_ = s.conn.SetWriteDeadline(time.Now().Add(REMOTE_SESSION_WRITE_TIMEOUT))
+	_ = s.conn.SetWriteDeadline(time.Now().Add(REMOTE_WRITE_TIMEOUT))
 	if err := s.enc.Send(msg); err != nil {
 		_ = s.conn.Close()
 		if errors.Is(err, net.ErrClosed) {
@@ -125,7 +125,7 @@ func (s *RemoteSession) send(msg SessionMessage) error {
 }
 
 // Write sends input to the pty, in frames no larger than MaxFramePayload.
-func (s *RemoteSession) Write(p []byte) (int, error) {
+func (s *Remote) Write(p []byte) (int, error) {
 	n := 0
 	for n < len(p) {
 		chunk := p[n:min(len(p), n+MaxFramePayload)]
@@ -139,12 +139,12 @@ func (s *RemoteSession) Write(p []byte) (int, error) {
 
 // Resize asks the host to resize the pty. The host reports a failure
 // asynchronously, which is logged.
-func (s *RemoteSession) Resize(cols, rows uint16) error {
+func (s *Remote) Resize(cols, rows uint16) error {
 	return s.send(ResizeMsg{Cols: cols, Rows: rows})
 }
 
 // Rename sets the session's nickname in the host.
-func (s *RemoteSession) Rename(nickname string) error {
+func (s *Remote) Rename(nickname string) error {
 	return s.send(RenameMsg{Nickname: nickname})
 }
 
@@ -152,14 +152,14 @@ func (s *RemoteSession) Rename(nickname string) error {
 // on the connection are in order and the host sends attached before any
 // output for this attach, so output after the replay goes to w, and output
 // from before it to the previous target: nothing is lost or repeated.
-func (s *RemoteSession) Attach(w io.Writer) ([]byte, error) {
+func (s *Remote) Attach(w io.Writer) ([]byte, error) {
 	replay, _, err := s.AttachScreen(w)
 	return replay, err
 }
 
 // AttachScreen is Attach that also reports whether the replay left the
 // alternate screen on, as the host's attached reply says.
-func (s *RemoteSession) AttachScreen(w io.Writer) (replay []byte, altScreen bool, err error) {
+func (s *Remote) AttachScreen(w io.Writer) (replay []byte, altScreen bool, err error) {
 	s.attachMu.Lock()
 	defer s.attachMu.Unlock()
 	a := &remoteAttach{w: w, reply: make(chan remoteAttachReply, 1)}
@@ -170,7 +170,7 @@ func (s *RemoteSession) AttachScreen(w io.Writer) (replay []byte, altScreen bool
 		s.clearPending(a)
 		return nil, false, err
 	}
-	timer := time.NewTimer(REMOTE_SESSION_ATTACH_TIMEOUT)
+	timer := time.NewTimer(REMOTE_ATTACH_TIMEOUT)
 	defer timer.Stop()
 	select {
 	case r := <-a.reply:
@@ -181,7 +181,7 @@ func (s *RemoteSession) AttachScreen(w io.Writer) (replay []byte, altScreen bool
 	}
 }
 
-func (s *RemoteSession) clearPending(a *remoteAttach) {
+func (s *Remote) clearPending(a *remoteAttach) {
 	s.mu.Lock()
 	if s.pending == a {
 		s.pending = nil
@@ -191,7 +191,7 @@ func (s *RemoteSession) clearPending(a *remoteAttach) {
 
 // Detach stops delivering output here at once and tells the host to stop
 // sending it.
-func (s *RemoteSession) Detach() {
+func (s *Remote) Detach() {
 	s.mu.Lock()
 	s.out = nil
 	s.mu.Unlock()
@@ -200,7 +200,7 @@ func (s *RemoteSession) Detach() {
 
 // Kill asks the host to end the session. If the host can't be reached the
 // connection is closed, which also ends a quick host.
-func (s *RemoteSession) Kill() error {
+func (s *Remote) Kill() error {
 	if err := s.send(KillMsg{}); err != nil && !errors.Is(err, os.ErrClosed) {
 		return err
 	}
@@ -209,18 +209,18 @@ func (s *RemoteSession) Kill() error {
 
 // Close drops the connection without killing the session. A persistent
 // host keeps running; a quick one ends, since this is its owner.
-func (s *RemoteSession) Close() error {
+func (s *Remote) Close() error {
 	s.mu.Lock()
 	s.closing = true
 	s.mu.Unlock()
 	return s.conn.Close()
 }
 
-func (s *RemoteSession) Done() <-chan struct{} { return s.done }
+func (s *Remote) Done() <-chan struct{} { return s.done }
 
 // ExitCode is the code from the host's exited message, or -1 if the
 // connection ended without one (the host died or was dropped).
-func (s *RemoteSession) ExitCode() int {
+func (s *Remote) ExitCode() int {
 	select {
 	case <-s.done:
 		return s.exitCode
@@ -230,21 +230,21 @@ func (s *RemoteSession) ExitCode() int {
 }
 
 // wasClosed reports whether Close dropped the connection on purpose.
-func (s *RemoteSession) wasClosed() bool {
+func (s *Remote) wasClosed() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.closing
 }
 
-// gotExited reports whether the host said the session ended, as opposed to
+// GotExited reports whether the host said the session ended, as opposed to
 // the connection dropping. It is valid only after Done is closed.
-func (s *RemoteSession) gotExited() bool {
+func (s *Remote) GotExited() bool {
 	<-s.done
 	return s.exited
 }
 
-func (s *RemoteSession) readLoop() {
-	dec := NewSessionDecoder(s.conn)
+func (s *Remote) readLoop() {
+	dec := NewDecoder(s.conn)
 	exited := false
 	for {
 		msg, err := dec.Next()
@@ -285,7 +285,7 @@ func (s *RemoteSession) readLoop() {
 	s.out = nil
 	s.mu.Unlock()
 	s.failPending(fmt.Errorf("session %s: %w", s.id, os.ErrClosed))
-	// The manager logs a session that ended (SessionManager.watch).
+	// The manager logs a session that ended (Manager.watch).
 	if !exited && !closing {
 		logger.Warnf("session %s: lost the connection to its host", s.id)
 	}
@@ -293,7 +293,7 @@ func (s *RemoteSession) readLoop() {
 }
 
 // failPending fails a waiting Attach, reporting whether there was one.
-func (s *RemoteSession) failPending(err error) bool {
+func (s *Remote) failPending(err error) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	a := s.pending
@@ -307,7 +307,7 @@ func (s *RemoteSession) failPending(err error) bool {
 
 // deliver writes output to the attached target, detaching a target whose
 // Write fails.
-func (s *RemoteSession) deliver(p []byte) {
+func (s *Remote) deliver(p []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.out != nil {

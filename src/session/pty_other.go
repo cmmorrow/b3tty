@@ -1,6 +1,6 @@
 //go:build !linux
 
-package src
+package session
 
 import "os"
 

@@ -1,4 +1,4 @@
-package src
+package session
 
 import (
 	"bytes"
@@ -37,9 +37,9 @@ func (c *collector) String() string {
 
 // startSession starts a local session running shell and kills it when the
 // test ends.
-func startSession(t *testing.T, mode SessionMode, shell string) *localSession {
+func startSession(t *testing.T, mode Mode, shell string) *localSession {
 	t.Helper()
-	s, err := newLocalSession(SessionOptions{
+	s, err := newLocalSession(LocalOptions{
 		Mode:         mode,
 		Profile:      profile.Profile{Shell: shell},
 		Cols:         80,
@@ -62,12 +62,12 @@ func waitDone(t *testing.T, s Session) {
 
 func TestLocalSession(t *testing.T) {
 	t.Run("has a short id", func(t *testing.T) {
-		s := startSession(t, SessionQuick, "cat")
+		s := startSession(t, ModeQuick, "cat")
 		assert.Regexp(t, `^[0-9a-f]{8}$`, s.ID())
 	})
 
 	t.Run("replay plus live output has no gap or duplicate", func(t *testing.T) {
-		s := startSession(t, SessionPersistent,
+		s := startSession(t, ModePersistent,
 			`i=0; while [ $i -lt 3000 ]; do echo line$i; i=$((i+1)); done; sleep 5`)
 		// Attach part-way through the output.
 		require.Eventually(t, func() bool {
@@ -91,7 +91,7 @@ func TestLocalSession(t *testing.T) {
 	})
 
 	t.Run("detach stops delivery and a re-attach replays what was missed", func(t *testing.T) {
-		s := startSession(t, SessionPersistent, "cat")
+		s := startSession(t, ModePersistent, "cat")
 		first := &collector{}
 		_, err := s.Attach(first)
 		require.NoError(t, err)
@@ -120,7 +120,7 @@ func TestLocalSession(t *testing.T) {
 		// A process that outlives the shell and ignores SIGHUP keeps the
 		// pty slave open. On Linux the master's Read then returns only if
 		// Kill really closes the master (pollablePTY).
-		s := startSession(t, SessionPersistent, `trap '' HUP; sleep 300 & echo bg=$!; wait`)
+		s := startSession(t, ModePersistent, `trap '' HUP; sleep 300 & echo bg=$!; wait`)
 		out := &collector{}
 		replay, err := s.Attach(out)
 		require.NoError(t, err)
@@ -144,13 +144,13 @@ func TestLocalSession(t *testing.T) {
 	t.Run("a detached session keeps draining the pty", func(t *testing.T) {
 		// Far more than a pty's kernel buffer: the shell would block on
 		// write, and never exit, if nothing read the pty.
-		s := startSession(t, SessionPersistent, `yes 0123456789abcdef | head -n 40000; exit 7`)
+		s := startSession(t, ModePersistent, `yes 0123456789abcdef | head -n 40000; exit 7`)
 		waitDone(t, s)
 		assert.Equal(t, 7, s.ExitCode())
 	})
 
 	t.Run("a quick session hands over pre-attach output once, then keeps none", func(t *testing.T) {
-		s := startSession(t, SessionQuick, "echo early; cat")
+		s := startSession(t, ModeQuick, "echo early; cat")
 		require.Eventually(t, func() bool {
 			s.mu.Lock()
 			defer s.mu.Unlock()
@@ -172,7 +172,7 @@ func TestLocalSession(t *testing.T) {
 	})
 
 	t.Run("a failing output target is detached", func(t *testing.T) {
-		s := startSession(t, SessionQuick, "cat")
+		s := startSession(t, ModeQuick, "cat")
 		_, err := s.Attach(failingWriter{})
 		require.NoError(t, err)
 		_, err = s.Write([]byte("x\n"))
@@ -185,13 +185,13 @@ func TestLocalSession(t *testing.T) {
 	})
 
 	t.Run("Done and ExitCode report the shell's exit", func(t *testing.T) {
-		s := startSession(t, SessionQuick, "exit 3")
+		s := startSession(t, ModeQuick, "exit 3")
 		waitDone(t, s)
 		assert.Equal(t, 3, s.ExitCode())
 	})
 
 	t.Run("Kill ends a running shell", func(t *testing.T) {
-		s := startSession(t, SessionQuick, "sleep 30")
+		s := startSession(t, ModeQuick, "sleep 30")
 		assert.Equal(t, -1, s.ExitCode(), "no exit code while running")
 		require.NoError(t, s.Kill())
 		waitDone(t, s)
@@ -200,8 +200,8 @@ func TestLocalSession(t *testing.T) {
 	})
 
 	t.Run("runs the profile's startup commands", func(t *testing.T) {
-		s, err := newLocalSession(SessionOptions{
-			Mode:         SessionQuick,
+		s, err := newLocalSession(LocalOptions{
+			Mode:         ModeQuick,
 			Profile:      profile.Profile{Shell: "cat", Commands: []string{"echo startmarker"}},
 			Cols:         80,
 			Rows:         24,
@@ -218,7 +218,7 @@ func TestLocalSession(t *testing.T) {
 	})
 
 	t.Run("resize succeeds while running", func(t *testing.T) {
-		s := startSession(t, SessionQuick, "cat")
+		s := startSession(t, ModeQuick, "cat")
 		assert.NoError(t, s.Resize(100, 40))
 		size, err := pty.GetsizeFull(s.ptmx)
 		require.NoError(t, err)
@@ -227,7 +227,7 @@ func TestLocalSession(t *testing.T) {
 	})
 
 	t.Run("resize racing a kill is safe", func(t *testing.T) {
-		s := startSession(t, SessionQuick, "cat")
+		s := startSession(t, ModeQuick, "cat")
 		go func() { _ = s.Kill() }()
 		_ = s.Resize(90, 30) // may fail once the pty is closed; must not race
 		waitDone(t, s)
@@ -237,3 +237,69 @@ func TestLocalSession(t *testing.T) {
 type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) { return 0, assert.AnError }
+
+func TestFormatCommand(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		expected []byte
+	}{
+		{
+			name:     "plain command gets newline appended",
+			input:    "ls -la",
+			expected: []byte("ls -la\n"),
+		},
+		{
+			name:     "leading whitespace is trimmed",
+			input:    "   ls -la",
+			expected: []byte("ls -la\n"),
+		},
+		{
+			name:     "trailing whitespace is trimmed",
+			input:    "ls -la   ",
+			expected: []byte("ls -la\n"),
+		},
+		{
+			name:     "surrounding whitespace is trimmed",
+			input:    "  ls -la  ",
+			expected: []byte("ls -la\n"),
+		},
+		{
+			name:     "empty string becomes a bare newline",
+			input:    "",
+			expected: []byte("\n"),
+		},
+		{
+			name:     "whitespace-only string becomes a bare newline",
+			input:    "   ",
+			expected: []byte("\n"),
+		},
+		{
+			name:     "command with internal spaces preserved",
+			input:    "echo hello world",
+			expected: []byte("echo hello world\n"),
+		},
+		{
+			name:     "tabs are trimmed from edges but internal ones preserved",
+			input:    "\techo\thello\t",
+			expected: []byte("echo\thello\n"),
+		},
+		{
+			name:     "command with special shell characters",
+			input:    "grep -r 'pattern' ./src",
+			expected: []byte("grep -r 'pattern' ./src\n"),
+		},
+		{
+			name:     "single character command",
+			input:    "q",
+			expected: []byte("q\n"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := formatCommand(tt.input)
+			assert.Equal(t, tt.expected, result)
+		})
+	}
+}

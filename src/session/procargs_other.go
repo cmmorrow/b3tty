@@ -1,6 +1,6 @@
 //go:build !linux && !darwin
 
-package src
+package session
 
 import "errors"
 

@@ -1,4 +1,4 @@
-package src
+package session
 
 import (
 	"bytes"
@@ -17,17 +17,17 @@ import (
 // The session registry is one JSON file per live session, quick or
 // persistent, at ~/.config/b3tty/sessions/<id>.json next to its socket.
 // Listing the directory gives the set of sessions a server start has to
-// reconnect to (session_scan.go). Only the server writes these files; the
+// reconnect to (scan.go). Only the server writes these files; the
 // host is the source of truth for everything live (nickname, size,
 // attached), which comes from its hello reply and is never stored here.
 
-// SESSION_RECORD_VERSION is the registry file format version. A file with
+// RECORD_VERSION is the registry file format version. A file with
 // any other version is left alone and skipped with a warning.
-const SESSION_RECORD_VERSION = 1
+const RECORD_VERSION = 1
 
-// SESSIONS_DIR_NAME is the registry directory under ~/.config/b3tty, also
+// DIR_NAME is the registry directory under ~/.config/b3tty, also
 // the default socket directory (sessionSocketPlacement).
-const SESSIONS_DIR_NAME = "sessions"
+const DIR_NAME = "sessions"
 
 // maxSessionRecordSize caps a registry file read; a real one is a few
 // hundred bytes.
@@ -41,11 +41,11 @@ const sessionRecordTempPrefix = ".tmp-"
 // format this binary doesn't know, such as by a newer b3tty.
 var ErrUnknownRecordVersion = errors.New("unknown session record version")
 
-// SessionRecord is one registry file.
-type SessionRecord struct {
-	Version int         `json:"version"`
-	ID      string      `json:"id"`
-	Mode    SessionMode `json:"mode"`
+// Record is one registry file.
+type Record struct {
+	Version int    `json:"version"`
+	ID      string `json:"id"`
+	Mode    Mode   `json:"mode"`
 	// Socket is stored because it may not be in the registry directory
 	// (see sessionSocketPlacement).
 	Socket string `json:"socket"`
@@ -57,16 +57,6 @@ type SessionRecord struct {
 	Token string `json:"token,omitempty"`
 }
 
-// SessionRegistryDir is the default registry directory,
-// ~/.config/b3tty/sessions. It is not created.
-func SessionRegistryDir() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, DOT_CONFIG_PATH, B3TTY_CONFIG_PATH, SESSIONS_DIR_NAME), nil
-}
-
 func sessionRecordPath(dir, id string) string {
 	return filepath.Join(dir, id+".json")
 }
@@ -74,11 +64,11 @@ func sessionRecordPath(dir, id string) string {
 // writeSessionRecord writes rec to dir/<id>.json, creating dir (0700) if
 // needed. It writes a 0600 temp file and renames it into place, so a
 // reader sees either the old file or the whole new one.
-func writeSessionRecord(dir string, rec SessionRecord) error {
-	if !ValidSessionID(rec.ID) {
+func writeSessionRecord(dir string, rec Record) error {
+	if !ValidID(rec.ID) {
 		return fmt.Errorf("invalid session id %q", rec.ID)
 	}
-	rec.Version = SESSION_RECORD_VERSION
+	rec.Version = RECORD_VERSION
 	data, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return err
@@ -114,18 +104,18 @@ func writeSessionRecord(dir string, rec SessionRecord) error {
 // name must be <id>.json for the id inside it. An unknown version fails
 // with ErrUnknownRecordVersion, anything malformed with an error naming
 // the problem.
-func readSessionRecord(path string) (SessionRecord, error) {
+func readSessionRecord(path string) (Record, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return SessionRecord{}, err
+		return Record{}, err
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxSessionRecordSize+1))
 	if err != nil {
-		return SessionRecord{}, err
+		return Record{}, err
 	}
 	if len(data) > maxSessionRecordSize {
-		return SessionRecord{}, fmt.Errorf("%s: larger than %d bytes", path, maxSessionRecordSize)
+		return Record{}, fmt.Errorf("%s: larger than %d bytes", path, maxSessionRecordSize)
 	}
 	// The version first, so a newer format with fields this binary doesn't
 	// know reports its version rather than an unknown field.
@@ -133,29 +123,29 @@ func readSessionRecord(path string) (SessionRecord, error) {
 		Version int `json:"version"`
 	}
 	if err := json.Unmarshal(data, &probe); err != nil {
-		return SessionRecord{}, fmt.Errorf("%s: %w", path, err)
+		return Record{}, fmt.Errorf("%s: %w", path, err)
 	}
-	if probe.Version != SESSION_RECORD_VERSION {
-		return SessionRecord{}, fmt.Errorf("%s: %w %d (this b3tty reads version %d)", path, ErrUnknownRecordVersion, probe.Version, SESSION_RECORD_VERSION)
+	if probe.Version != RECORD_VERSION {
+		return Record{}, fmt.Errorf("%s: %w %d (this b3tty reads version %d)", path, ErrUnknownRecordVersion, probe.Version, RECORD_VERSION)
 	}
-	var rec SessionRecord
+	var rec Record
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&rec); err != nil {
-		return SessionRecord{}, fmt.Errorf("%s: %w", path, err)
+		return Record{}, fmt.Errorf("%s: %w", path, err)
 	}
 	stem := strings.TrimSuffix(filepath.Base(path), ".json")
 	switch {
-	case !ValidSessionID(rec.ID):
-		return SessionRecord{}, fmt.Errorf("%s: invalid session id %q", path, rec.ID)
+	case !ValidID(rec.ID):
+		return Record{}, fmt.Errorf("%s: invalid session id %q", path, rec.ID)
 	case rec.ID != stem:
-		return SessionRecord{}, fmt.Errorf("%s: holds session %s", path, rec.ID)
-	case rec.Mode != SessionQuick && rec.Mode != SessionPersistent:
-		return SessionRecord{}, fmt.Errorf("%s: invalid mode %v", path, rec.Mode)
+		return Record{}, fmt.Errorf("%s: holds session %s", path, rec.ID)
+	case rec.Mode != ModeQuick && rec.Mode != ModePersistent:
+		return Record{}, fmt.Errorf("%s: invalid mode %v", path, rec.Mode)
 	case !filepath.IsAbs(rec.Socket):
-		return SessionRecord{}, fmt.Errorf("%s: socket %q is not an absolute path", path, rec.Socket)
+		return Record{}, fmt.Errorf("%s: socket %q is not an absolute path", path, rec.Socket)
 	case rec.PID <= 0:
-		return SessionRecord{}, fmt.Errorf("%s: invalid pid %d", path, rec.PID)
+		return Record{}, fmt.Errorf("%s: invalid pid %d", path, rec.PID)
 	}
 	return rec, nil
 }
@@ -182,13 +172,13 @@ func removeStaleSocket(path string) {
 }
 
 // newSessionRecord describes a session the manager has just started.
-func newSessionRecord(info SessionInfo, token string) SessionRecord {
+func newSessionRecord(info Info, token string) Record {
 	created := info.CreatedAt
 	if created.IsZero() {
 		created = time.Now()
 	}
-	return SessionRecord{
-		Version:   SESSION_RECORD_VERSION,
+	return Record{
+		Version:   RECORD_VERSION,
 		ID:        info.ID,
 		Mode:      info.Mode,
 		Socket:    info.Socket,

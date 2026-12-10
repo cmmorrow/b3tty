@@ -1,4 +1,4 @@
-package src
+package session
 
 import (
 	"encoding/binary"
@@ -108,8 +108,8 @@ func IsVersionMismatch(err error) bool {
 	return errors.As(err, &vm)
 }
 
-// SessionMessage is a decoded protocol message: one of the *Msg types below.
-type SessionMessage interface {
+// Message is a decoded protocol message: one of the *Msg types below.
+type Message interface {
 	frameType() FrameType
 }
 
@@ -123,15 +123,15 @@ type HelloMsg struct {
 // the hello's version differs, so the server can tell a mismatch from a
 // failure.
 type HelloReplyMsg struct {
-	Version   int         `json:"version"`
-	ID        string      `json:"id"`
-	Nickname  string      `json:"nickname"`
-	Mode      SessionMode `json:"mode"`
-	Profile   string      `json:"profile"`
-	PID       int         `json:"pid"`
-	Cols      uint16      `json:"cols"`
-	Rows      uint16      `json:"rows"`
-	CreatedAt time.Time   `json:"created_at"`
+	Version   int       `json:"version"`
+	ID        string    `json:"id"`
+	Nickname  string    `json:"nickname"`
+	Mode      Mode      `json:"mode"`
+	Profile   string    `json:"profile"`
+	PID       int       `json:"pid"`
+	Cols      uint16    `json:"cols"`
+	Rows      uint16    `json:"rows"`
+	CreatedAt time.Time `json:"created_at"`
 	// Attached reports whether a client is attached to the session.
 	Attached bool `json:"attached"`
 }
@@ -198,32 +198,32 @@ func (KillMsg) frameType() FrameType       { return FrameKill }
 func (ErrorMsg) frameType() FrameType      { return FrameError }
 
 // String returns "quick" or "persistent".
-func (m SessionMode) String() string {
+func (m Mode) String() string {
 	switch m {
-	case SessionQuick:
+	case ModeQuick:
 		return "quick"
-	case SessionPersistent:
+	case ModePersistent:
 		return "persistent"
 	}
-	return fmt.Sprintf("SessionMode(%d)", int(m))
+	return fmt.Sprintf("Mode(%d)", int(m))
 }
 
 // MarshalText encodes the mode as "quick" or "persistent".
-func (m SessionMode) MarshalText() ([]byte, error) {
+func (m Mode) MarshalText() ([]byte, error) {
 	switch m {
-	case SessionQuick, SessionPersistent:
+	case ModeQuick, ModePersistent:
 		return []byte(m.String()), nil
 	}
 	return nil, fmt.Errorf("invalid session mode %d", int(m))
 }
 
 // UnmarshalText decodes "quick" or "persistent".
-func (m *SessionMode) UnmarshalText(b []byte) error {
+func (m *Mode) UnmarshalText(b []byte) error {
 	switch string(b) {
 	case "quick":
-		*m = SessionQuick
+		*m = ModeQuick
 	case "persistent":
-		*m = SessionPersistent
+		*m = ModePersistent
 	default:
 		return fmt.Errorf("invalid session mode %q", b)
 	}
@@ -231,7 +231,7 @@ func (m *SessionMode) UnmarshalText(b []byte) error {
 }
 
 // encodePayload returns msg's frame payload.
-func encodePayload(msg SessionMessage) ([]byte, error) {
+func encodePayload(msg Message) ([]byte, error) {
 	switch m := msg.(type) {
 	case AttachMsg, DetachMsg, KillMsg:
 		return nil, nil
@@ -260,11 +260,11 @@ func encodePayload(msg SessionMessage) ([]byte, error) {
 
 // decodePayload decodes a payload of a known frame type. Unknown JSON
 // fields are ignored, so a newer peer can add fields.
-func decodePayload(t FrameType, p []byte) (SessionMessage, error) {
+func decodePayload(t FrameType, p []byte) (Message, error) {
 	malformed := func(err error) error {
 		return fmt.Errorf("%w: %s: %v", ErrMalformedPayload, t, err)
 	}
-	var msg SessionMessage
+	var msg Message
 	switch t {
 	case FrameAttach, FrameDetach, FrameKill:
 		if len(p) != 0 {
@@ -328,19 +328,19 @@ func decodePayload(t FrameType, p []byte) (SessionMessage, error) {
 	return msg, nil
 }
 
-// SessionEncoder writes messages to a connection. Send is safe to call from
+// Encoder writes messages to a connection. Send is safe to call from
 // several goroutines: each frame is written whole under a mutex.
-type SessionEncoder struct {
+type Encoder struct {
 	mu sync.Mutex
 	w  io.Writer
 }
 
-// NewSessionEncoder returns an encoder writing to w.
-func NewSessionEncoder(w io.Writer) *SessionEncoder { return &SessionEncoder{w: w} }
+// NewEncoder returns an encoder writing to w.
+func NewEncoder(w io.Writer) *Encoder { return &Encoder{w: w} }
 
 // Send writes msg as one frame. A payload over MaxFramePayload returns
 // ErrFrameTooLarge and writes nothing.
-func (e *SessionEncoder) Send(msg SessionMessage) error {
+func (e *Encoder) Send(msg Message) error {
 	payload, err := encodePayload(msg)
 	if err != nil {
 		return fmt.Errorf("session protocol: encode: %w", err)
@@ -366,22 +366,22 @@ func (e *SessionEncoder) Send(msg SessionMessage) error {
 	return err
 }
 
-// SessionDecoder reads messages from a connection. It is not safe for
+// Decoder reads messages from a connection. It is not safe for
 // concurrent use: one goroutine reads.
-type SessionDecoder struct {
+type Decoder struct {
 	r      io.Reader
 	header [frameHeaderSize]byte
 }
 
-// NewSessionDecoder returns a decoder reading from r.
-func NewSessionDecoder(r io.Reader) *SessionDecoder { return &SessionDecoder{r: r} }
+// NewDecoder returns a decoder reading from r.
+func NewDecoder(r io.Reader) *Decoder { return &Decoder{r: r} }
 
 // Next reads one frame and decodes it. It returns io.EOF if the stream
 // ended cleanly between frames, ErrTruncatedFrame if it ended inside one,
 // and ErrUnknownFrameType, ErrFrameTooLarge or ErrMalformedPayload (all
 // wrapped) for a bad frame. After an error other than ErrMalformedPayload
 // the stream is out of sync and the connection should be closed.
-func (d *SessionDecoder) Next() (SessionMessage, error) {
+func (d *Decoder) Next() (Message, error) {
 	if _, err := io.ReadFull(d.r, d.header[:]); err != nil {
 		if errors.Is(err, io.ErrUnexpectedEOF) {
 			return nil, fmt.Errorf("%w (header)", ErrTruncatedFrame)
@@ -406,12 +406,12 @@ func (d *SessionDecoder) Next() (SessionMessage, error) {
 	return decodePayload(t, payload)
 }
 
-// SessionHandshake sends a hello and reads the host's reply. A reply with
+// Handshake sends a hello and reads the host's reply. A reply with
 // another protocol version returns the reply together with a
 // *VersionMismatchError (see IsVersionMismatch), so the caller still has
 // the host's metadata, such as its pid, to list or kill it. An ErrorMsg
 // reply or any other message is an error.
-func SessionHandshake(enc *SessionEncoder, dec *SessionDecoder) (HelloReplyMsg, error) {
+func Handshake(enc *Encoder, dec *Decoder) (HelloReplyMsg, error) {
 	if err := enc.Send(HelloMsg{Version: ProtocolVersion}); err != nil {
 		return HelloReplyMsg{}, fmt.Errorf("send hello: %w", err)
 	}

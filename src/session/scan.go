@@ -1,4 +1,4 @@
-package src
+package session
 
 import (
 	"errors"
@@ -17,45 +17,45 @@ import (
 )
 
 // The startup scan (ScanRegistry) reconnects a new server to the sessions
-// its predecessor left running, using the registry (session_registry.go):
+// its predecessor left running, using the registry (registry.go):
 // it says hello on each recorded socket and adopts the hosts that answer,
 // lists the ones that can only be killed, and deletes the files of hosts
 // that are gone.
 
-// SESSION_SCAN_HELLO_TIMEOUT bounds the hello to one recorded host. A host
+// SCAN_HELLO_TIMEOUT bounds the hello to one recorded host. A host
 // that accepts but doesn't answer in time is treated as not responding.
-const SESSION_SCAN_HELLO_TIMEOUT = 2 * time.Second
+const SCAN_HELLO_TIMEOUT = 2 * time.Second
 
-// UNREACHABLE_SESSION_POLL_INTERVAL is how often a kill-only session's pid
+// UNREACHABLE_POLL_INTERVAL is how often a kill-only session's pid
 // is checked, so it leaves the list once its host is gone.
-const UNREACHABLE_SESSION_POLL_INTERVAL = 2 * time.Second
+const UNREACHABLE_POLL_INTERVAL = 2 * time.Second
 
-// ErrSessionKillOnly is returned for an operation other than Kill on a
+// ErrKillOnly is returned for an operation other than Kill on a
 // session whose host can't be talked to.
-var ErrSessionKillOnly = errors.New("session can only be killed")
+var ErrKillOnly = errors.New("session can only be killed")
 
-// SessionState is a session's state for the session list.
-type SessionState string
+// State is a session's state for the session list.
+type State string
 
 const (
-	SessionAttached  SessionState = "attached"
-	SessionDetached  SessionState = "detached"
-	SessionNotResp   SessionState = "not-responding"
-	SessionOldHost   SessionState = "needs-old-version"
-	sessionStateNone SessionState = ""
+	StateAttached      State = "attached"
+	StateDetached      State = "detached"
+	StateNotResponding State = "not-responding"
+	StateOldHost       State = "needs-old-version"
+	sessionStateNone   State = ""
 )
 
-// hostProcessState is what checkHostProcess found at a recorded pid.
-type hostProcessState int
+// HostProcessState is what checkHostProcess found at a recorded pid.
+type HostProcessState int
 
 const (
-	hostProcessGone  hostProcessState = iota // no such process
-	hostProcessOther                         // some other process reused the pid
-	hostProcessHost                          // b3tty session-host for this id
+	HostProcessGone  HostProcessState = iota // no such process
+	HostProcessOther                         // some other process reused the pid
+	HostProcessHost                          // b3tty session-host for this id
 )
 
 // checkHostProcess is checkHostProcessWith the platform's processArgs.
-func checkHostProcess(pid int, id string) hostProcessState {
+func checkHostProcess(pid int, id string) HostProcessState {
 	return checkHostProcessWith(processArgs, pid, id)
 }
 
@@ -65,33 +65,33 @@ func checkHostProcess(pid int, id string) hostProcessState {
 // arguments can't be read the process is assumed to be the host: listing a
 // stranger as "not responding" is better than leaving a hung shell
 // unlisted.
-func checkHostProcessWith(readArgs func(pid int) ([]string, error), pid int, id string) hostProcessState {
+func checkHostProcessWith(readArgs func(pid int) ([]string, error), pid int, id string) HostProcessState {
 	if pid <= 0 {
-		return hostProcessGone
+		return HostProcessGone
 	}
 	switch err := syscall.Kill(pid, 0); {
 	case errors.Is(err, syscall.ESRCH):
-		return hostProcessGone
+		return HostProcessGone
 	case errors.Is(err, syscall.EPERM):
-		return hostProcessOther
+		return HostProcessOther
 	}
 	args, err := readArgs(pid)
 	if err != nil {
 		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
-			return hostProcessGone
+			return HostProcessGone
 		}
 		logger.Debugf("session %s: can't read the arguments of pid %d: %v", id, pid, err)
-		return hostProcessHost
+		return HostProcessHost
 	}
 	if isSessionHostArgs(args, id) {
-		return hostProcessHost
+		return HostProcessHost
 	}
-	return hostProcessOther
+	return HostProcessOther
 }
 
-// processAlive reports whether pid exists, including one owned by another
+// ProcessAlive reports whether pid exists, including one owned by another
 // user.
-func processAlive(pid int) bool {
+func ProcessAlive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
@@ -133,14 +133,14 @@ type unreachableSession struct {
 	id    string
 	pid   int
 	sig   syscall.Signal
-	check func(pid int, id string) hostProcessState
+	check func(pid int, id string) HostProcessState
 
 	done     chan struct{}
 	stop     chan struct{}
 	stopOnce sync.Once
 }
 
-func newUnreachableSession(id string, pid int, sig syscall.Signal, check func(int, string) hostProcessState, interval time.Duration) *unreachableSession {
+func newUnreachableSession(id string, pid int, sig syscall.Signal, check func(int, string) HostProcessState, interval time.Duration) *unreachableSession {
 	s := &unreachableSession{
 		id: id, pid: pid, sig: sig, check: check,
 		done: make(chan struct{}),
@@ -158,7 +158,7 @@ func (s *unreachableSession) poll(interval time.Duration) {
 		case <-s.stop:
 			return
 		case <-t.C:
-			if s.check(s.pid, s.id) != hostProcessHost {
+			if s.check(s.pid, s.id) != HostProcessHost {
 				close(s.done)
 				return
 			}
@@ -177,12 +177,12 @@ func (s *unreachableSession) Attach(io.Writer) ([]byte, error) { return nil, s.k
 func (s *unreachableSession) Detach() {}
 
 func (s *unreachableSession) killOnly() error {
-	return fmt.Errorf("session %s: %w", s.id, ErrSessionKillOnly)
+	return fmt.Errorf("session %s: %w", s.id, ErrKillOnly)
 }
 
 // Kill signals the host's pid, after checking it is still the host.
 func (s *unreachableSession) Kill() error {
-	if s.check(s.pid, s.id) != hostProcessHost {
+	if s.check(s.pid, s.id) != HostProcessHost {
 		return nil
 	}
 	if err := syscall.Kill(s.pid, s.sig); err != nil && !errors.Is(err, syscall.ESRCH) {
@@ -225,11 +225,11 @@ const (
 //
 // Unreadable files are skipped with a warning and left in place. Leftover
 // temp files, and sockets with no registry file, are removed.
-func (m *SessionManager) ScanRegistry() {
+func (m *Manager) ScanRegistry() {
 	m.scanRegistry()
 }
 
-func (m *SessionManager) scanRegistry() map[string]scanOutcome {
+func (m *Manager) scanRegistry() map[string]scanOutcome {
 	dir := m.opts.RegistryDir
 	results := make(map[string]scanOutcome)
 	if dir == "" {
@@ -282,7 +282,7 @@ func (m *SessionManager) scanRegistry() map[string]scanOutcome {
 	return results
 }
 
-func (m *SessionManager) scanRecord(rec SessionRecord) scanOutcome {
+func (m *Manager) scanRecord(rec Record) scanOutcome {
 	dir := m.opts.RegistryDir
 	rs, hello, err := m.opts.Dial(rec.Socket)
 	if err == nil && hello.ID != rec.ID {
@@ -290,12 +290,12 @@ func (m *SessionManager) scanRecord(rec SessionRecord) scanOutcome {
 		err = fmt.Errorf("the host at %s is session %s", rec.Socket, hello.ID)
 	}
 	switch {
-	case err == nil && hello.Mode == SessionQuick:
+	case err == nil && hello.Mode == ModeQuick:
 		// Its server is gone, and with it the tab that owned it.
 		_ = rs.Kill()
 		select {
 		case <-rs.Done():
-		case <-time.After(SESSION_SCAN_HELLO_TIMEOUT):
+		case <-time.After(SCAN_HELLO_TIMEOUT):
 		}
 		_ = rs.Close()
 		m.removeRecord(rec.ID)
@@ -303,7 +303,7 @@ func (m *SessionManager) scanRecord(rec SessionRecord) scanOutcome {
 		return scanQuickEnded
 
 	case err == nil:
-		info := SessionInfo{
+		info := Info{
 			ID:        rec.ID,
 			Mode:      hello.Mode,
 			Nickname:  hello.Nickname,
@@ -337,7 +337,7 @@ func (m *SessionManager) scanRecord(rec SessionRecord) scanOutcome {
 		if pid <= 0 {
 			pid = rec.PID
 		}
-		info := SessionInfo{
+		info := Info{
 			ID:        rec.ID,
 			Mode:      rec.Mode,
 			Nickname:  hello.Nickname,
@@ -345,7 +345,7 @@ func (m *SessionManager) scanRecord(rec SessionRecord) scanOutcome {
 			Socket:    rec.Socket,
 			PID:       pid,
 			CreatedAt: hello.CreatedAt,
-			State:     SessionOldHost,
+			State:     StateOldHost,
 		}
 		if info.CreatedAt.IsZero() {
 			info.CreatedAt = time.Unix(rec.CreatedAt, 0)
@@ -362,18 +362,18 @@ func (m *SessionManager) scanRecord(rec SessionRecord) scanOutcome {
 	}
 
 	switch m.opts.HostProcess(rec.PID, rec.ID) {
-	case hostProcessGone:
+	case HostProcessGone:
 		logger.Infof("session %s (%s): ended while the server was down, exit code unknown", rec.ID, rec.Mode)
 		removeStaleSocket(rec.Socket)
 		m.removeRecord(rec.ID)
 		return scanEndedWhenDown
-	case hostProcessOther:
+	case HostProcessOther:
 		logger.Infof("session %s (%s): ended while the server was down, exit code unknown (pid %d is now another process)", rec.ID, rec.Mode, rec.PID)
 		removeStaleSocket(rec.Socket)
 		m.removeRecord(rec.ID)
 		return scanOtherProcess
 	}
-	if rec.Mode == SessionQuick {
+	if rec.Mode == ModeQuick {
 		// No one can re-attach to it, so there's nothing to list.
 		_ = syscall.Kill(rec.PID, syscall.SIGKILL)
 		removeStaleSocket(rec.Socket)
@@ -381,13 +381,13 @@ func (m *SessionManager) scanRecord(rec SessionRecord) scanOutcome {
 		logger.Infof("session %s: killed the unresponsive quick session left over from the previous server", rec.ID)
 		return scanQuickEnded
 	}
-	info := SessionInfo{
+	info := Info{
 		ID:        rec.ID,
 		Mode:      rec.Mode,
 		Socket:    rec.Socket,
 		PID:       rec.PID,
 		CreatedAt: time.Unix(rec.CreatedAt, 0),
-		State:     SessionNotResp,
+		State:     StateNotResponding,
 	}
 	// A hung host may not get to its SIGTERM handler.
 	sess := newUnreachableSession(rec.ID, rec.PID, syscall.SIGKILL, m.opts.HostProcess, m.opts.PollInterval)
@@ -406,7 +406,7 @@ func (m *SessionManager) scanRecord(rec SessionRecord) scanOutcome {
 // again; one that is alive but doesn't answer is listed as not responding,
 // kill only; one that is gone is logged as ended and its file deleted. So a
 // session whose host may still be running is never left unlisted.
-func (m *SessionManager) reconnect(info SessionInfo, token string) {
+func (m *Manager) reconnect(info Info, token string) {
 	id := info.ID
 	rs, hello, err := m.opts.Dial(info.Socket)
 	if err == nil && hello.ID != id {
@@ -425,7 +425,7 @@ func (m *SessionManager) reconnect(info SessionInfo, token string) {
 		return
 	}
 	switch m.opts.HostProcess(info.PID, id) {
-	case hostProcessGone, hostProcessOther:
+	case HostProcessGone, HostProcessOther:
 		logger.Infof("session %s %q (%s) ended with exit code unknown at %s: lost the connection to its host",
 			id, info.Nickname, info.Mode, time.Now().Format(time.RFC3339))
 		removeStaleSocket(info.Socket)
@@ -433,9 +433,9 @@ func (m *SessionManager) reconnect(info SessionInfo, token string) {
 		return
 	}
 	sig := syscall.SIGKILL
-	state := SessionNotResp
+	state := StateNotResponding
 	if IsVersionMismatch(err) {
-		sig, state = syscall.SIGTERM, SessionOldHost
+		sig, state = syscall.SIGTERM, StateOldHost
 	}
 	info.ClientID, info.State = "", state
 	sess := newUnreachableSession(id, info.PID, sig, m.opts.HostProcess, m.opts.PollInterval)

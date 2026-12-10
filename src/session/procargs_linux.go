@@ -1,4 +1,4 @@
-package src
+package session
 
 import (
 	"os"

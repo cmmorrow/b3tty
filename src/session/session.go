@@ -1,4 +1,7 @@
-package src
+// Package session runs b3tty's shells: quick sessions in the server process,
+// persistent ones in a session-host process the server talks to over a Unix
+// socket, and the manager, registry and startup scan that keep track of them.
+package session
 
 import (
 	"crypto/rand"
@@ -8,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -17,6 +21,9 @@ import (
 	"github.com/cmmorrow/b3tty/src/profile"
 	"github.com/creack/pty"
 )
+
+// READ_BUFFER_SIZE is how much pty output one read takes.
+const READ_BUFFER_SIZE = 4096
 
 // Session is one shell running under a pty. terminalHandler depends only on
 // this interface, so the pty can live in this process (localSession) or,
@@ -43,23 +50,23 @@ type Session interface {
 	ExitCode() int
 }
 
-// SessionMode is how long a session lives, set when it is created.
-type SessionMode int
+// Mode is how long a session lives, set when it is created.
+type Mode int
 
 const (
-	// SessionQuick ends when its tab closes; it never re-attaches, so it
+	// ModeQuick ends when its tab closes; it never re-attaches, so it
 	// keeps no replay buffer.
-	SessionQuick SessionMode = iota
-	// SessionPersistent outlives its tab and keeps recent output in an
+	ModeQuick Mode = iota
+	// ModePersistent outlives its tab and keeps recent output in an
 	// outputBuffer for replay on re-attach.
-	SessionPersistent
+	ModePersistent
 )
 
-// SessionOptions configures newLocalSession.
-type SessionOptions struct {
+// LocalOptions configures newLocalSession.
+type LocalOptions struct {
 	// ID is the session's id; empty means a new random one.
 	ID      string
-	Mode    SessionMode
+	Mode    Mode
 	Profile profile.Profile
 	// Env is the shell's environment; nil means this process's own.
 	Env        []string
@@ -76,7 +83,7 @@ type SessionOptions struct {
 // process.
 type localSession struct {
 	id   string
-	mode SessionMode
+	mode Mode
 	cmd  *exec.Cmd
 	ptmx *os.File
 
@@ -93,8 +100,8 @@ type localSession struct {
 	exitCode int
 }
 
-// newSessionID returns a short random id (8 hex characters).
-func newSessionID() (string, error) {
+// NewID returns a short random id (8 hex characters).
+func NewID() (string, error) {
 	b := make([]byte, 4)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
@@ -104,11 +111,11 @@ func newSessionID() (string, error) {
 
 // newLocalSession starts the profile's shell under a pty of the given size,
 // starts reading its output, and runs the profile's startup commands once.
-func newLocalSession(opts SessionOptions) (*localSession, error) {
+func newLocalSession(opts LocalOptions) (*localSession, error) {
 	id := opts.ID
 	if id == "" {
 		var err error
-		if id, err = newSessionID(); err != nil {
+		if id, err = NewID(); err != nil {
 			return nil, fmt.Errorf("session id: %w", err)
 		}
 	}
@@ -197,7 +204,7 @@ func (s *localSession) AttachScreen(w io.Writer) (replay []byte, altScreen bool,
 	if s.buf != nil {
 		replay = s.buf.Bytes()
 		altScreen = s.buf.AltScreen()
-		if s.mode == SessionQuick {
+		if s.mode == ModeQuick {
 			s.buf = nil
 		}
 	}
@@ -252,7 +259,7 @@ func (s *localSession) ExitCode() int {
 // readLoop reads the pty until it closes, whether or not anything is
 // attached: a pty nobody reads fills the kernel buffer and blocks the shell.
 func (s *localSession) readLoop() {
-	buf := make([]byte, BUFFER_SIZE)
+	buf := make([]byte, READ_BUFFER_SIZE)
 	for {
 		n, err := s.ptmx.Read(buf)
 		logger.Debugf("bytes read from buffer: %d", n)
@@ -314,4 +321,10 @@ func (s *localSession) runCommands(commands []string, sleep func(time.Duration))
 		}
 		sleep(time.Millisecond * 200)
 	}
+}
+
+// formatCommand trims surrounding whitespace from command and appends a newline,
+// producing bytes ready to write directly to a pty.
+func formatCommand(command string) []byte {
+	return []byte(strings.TrimSpace(command) + "\n")
 }

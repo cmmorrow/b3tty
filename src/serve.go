@@ -16,6 +16,7 @@ import (
 	"github.com/cmmorrow/b3tty/src/auth"
 	"github.com/cmmorrow/b3tty/src/logger"
 	"github.com/cmmorrow/b3tty/src/profile"
+	"github.com/cmmorrow/b3tty/src/session"
 	"github.com/gorilla/websocket"
 )
 
@@ -66,7 +67,7 @@ type TerminalServer struct {
 	WSClientsMu    sync.Mutex
 	// Sessions holds the live terminal sessions. It has its own lock, so
 	// StateMu doesn't guard it; Serve creates it unless it is already set.
-	Sessions *SessionManager
+	Sessions *session.Manager
 	// StateMu guards every field above that is read or written by more than one
 	// HTTP handler after startup: Client, Theme, Profiles, Themes,
 	// InstalledThemes, AvailableThemes, DefaultTheme, ActiveTheme, and
@@ -255,7 +256,7 @@ func Serve(ts *TerminalServer, shouldOpenBrowser bool, useTLS bool) {
 		if err != nil {
 			logger.Warnf("no session registry: %v", err)
 		}
-		ts.Sessions = NewSessionManager(SessionManagerOptions{RegistryDir: registry, CommandSleep: ts.CommandSleep})
+		ts.Sessions = session.NewManager(session.ManagerOptions{RegistryDir: registry, CommandSleep: ts.CommandSleep})
 	}
 	logger.Debug("starting b3tty server....")
 	// Compress the embedded assets now rather than on the first request.
@@ -268,7 +269,7 @@ func Serve(ts *TerminalServer, shouldOpenBrowser bool, useTLS bool) {
 	}
 	// Reconnect to the sessions a previous server left running, unless
 	// another server still has them: the scan ends quick sessions.
-	if err == nil && existing != nil && existing.PID != os.Getpid() && processAlive(existing.PID) {
+	if err == nil && existing != nil && existing.PID != os.Getpid() && session.ProcessAlive(existing.PID) {
 		logger.Warnf("not scanning the session registry: pid %d, from the lock file, is still running", existing.PID)
 	} else {
 		ts.Sessions.ScanRegistry()

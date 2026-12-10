@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cmmorrow/b3tty/src"
+	"github.com/cmmorrow/b3tty/src/session"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -46,16 +47,16 @@ func TestListSessions(t *testing.T) {
 			assert.Equal(t, http.MethodGet, r.Method)
 			assert.Equal(t, "/sessions", r.URL.Path)
 			assert.Equal(t, "Bearer tok", r.Header.Get("Authorization"))
-			_ = json.NewEncoder(w).Encode([]src.SessionJSON{{
-				ID: "1a2b3c4d", Nickname: "work", Mode: src.SessionPersistent, State: src.SessionOldHost, Created: created,
+			_ = json.NewEncoder(w).Encode([]session.JSON{{
+				ID: "1a2b3c4d", Nickname: "work", Mode: session.ModePersistent, State: session.StateOldHost, Created: created,
 			}})
 		})
 		list, err := listSessions()
 		require.NoError(t, err)
 		require.Len(t, list, 1)
 		assert.Equal(t, "work", list[0].Nickname)
-		assert.Equal(t, src.SessionPersistent, list[0].Mode)
-		assert.Equal(t, src.SessionOldHost, list[0].State)
+		assert.Equal(t, session.ModePersistent, list[0].Mode)
+		assert.Equal(t, session.StateOldHost, list[0].State)
 		assert.True(t, created.Equal(list[0].Created))
 	})
 
@@ -89,7 +90,7 @@ func TestKillSession(t *testing.T) {
 			assert.Equal(t, "/sessions/my work", r.URL.Path)
 			assert.Equal(t, "1", r.URL.Query().Get("wait"))
 			code := 0
-			_ = json.NewEncoder(w).Encode(src.SessionEnded{ID: "1a2b3c4d", Nickname: "my work", Ended: true, ExitCode: &code})
+			_ = json.NewEncoder(w).Encode(session.Ended{ID: "1a2b3c4d", Nickname: "my work", Ended: true, ExitCode: &code})
 		})
 		ended, err := killSession("my work")
 		require.NoError(t, err)
@@ -114,19 +115,19 @@ func TestKillSession(t *testing.T) {
 func TestSessionEndedMessage(t *testing.T) {
 	code := func(n int) *int { return &n }
 	for _, c := range []struct {
-		e    src.SessionEnded
+		e    session.Ended
 		want string
 	}{
-		{src.SessionEnded{ID: "1a2b3c4d", Ended: true, ExitCode: code(0)}, "session 1a2b3c4d ended (exit code 0)"},
-		{src.SessionEnded{ID: "1a2b3c4d", Ended: true, ExitCode: code(7)}, "session 1a2b3c4d ended (exit code 7)"},
-		{src.SessionEnded{ID: "1a2b3c4d", Ended: true, ExitCode: code(-1)}, "session 1a2b3c4d ended (killed by a signal)"},
-		{src.SessionEnded{ID: "1a2b3c4d", Nickname: "w", Ended: true}, `session 1a2b3c4d "w" ended (exit code unknown)`},
-		{src.SessionEnded{ID: "1a2b3c4d", Ended: true, AlreadyGone: true}, "session 1a2b3c4d had already ended (exit code unknown); removed its registry file"},
-		{src.SessionEnded{ID: "1a2b3c4d"}, "session 1a2b3c4d was told to end but hasn't yet"},
+		{session.Ended{ID: "1a2b3c4d", Ended: true, ExitCode: code(0)}, "session 1a2b3c4d ended (exit code 0)"},
+		{session.Ended{ID: "1a2b3c4d", Ended: true, ExitCode: code(7)}, "session 1a2b3c4d ended (exit code 7)"},
+		{session.Ended{ID: "1a2b3c4d", Ended: true, ExitCode: code(-1)}, "session 1a2b3c4d ended (killed by a signal)"},
+		{session.Ended{ID: "1a2b3c4d", Nickname: "w", Ended: true}, `session 1a2b3c4d "w" ended (exit code unknown)`},
+		{session.Ended{ID: "1a2b3c4d", Ended: true, AlreadyGone: true}, "session 1a2b3c4d had already ended (exit code unknown); removed its registry file"},
+		{session.Ended{ID: "1a2b3c4d"}, "session 1a2b3c4d was told to end but hasn't yet"},
 	} {
 		assert.Equal(t, c.want, sessionEndedMessage(c.e))
 	}
-	assert.Equal(t, "older version", sessionStateLabel(src.SessionOldHost))
-	assert.Equal(t, "not responding", sessionStateLabel(src.SessionNotResp))
-	assert.Equal(t, "detached", sessionStateLabel(src.SessionDetached))
+	assert.Equal(t, "older version", sessionStateLabel(session.StateOldHost))
+	assert.Equal(t, "not responding", sessionStateLabel(session.StateNotResponding))
+	assert.Equal(t, "detached", sessionStateLabel(session.StateDetached))
 }

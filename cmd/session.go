@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cmmorrow/b3tty/src"
+	"github.com/cmmorrow/b3tty/src/session"
 	"github.com/spf13/cobra"
 )
 
@@ -19,7 +20,7 @@ var sessionListJSON bool
 
 // sessionCmd lists and ends sessions. With a server running it goes through
 // the server's session API; with none, it reads the session registry and
-// talks to the session hosts itself (src/session_ops.go).
+// talks to the session hosts itself (src/session/ops.go).
 var sessionCmd = &cobra.Command{
 	Use:   "session",
 	Short: "List and end terminal sessions",
@@ -94,10 +95,10 @@ func serverDown(err error) bool {
 
 // listSessions lists the sessions through the running server, or the
 // registry when there is none.
-func listSessions() ([]src.SessionJSON, error) {
+func listSessions() ([]session.JSON, error) {
 	data, err := requestRunningServer(http.MethodGet, "/sessions", nil, 5*time.Second)
 	if err == nil {
-		var list []src.SessionJSON
+		var list []session.JSON
 		if err := json.Unmarshal(data, &list); err != nil {
 			return nil, fmt.Errorf("the server's session list: %w", err)
 		}
@@ -110,7 +111,7 @@ func listSessions() ([]src.SessionJSON, error) {
 	if err != nil {
 		return nil, err
 	}
-	list, skipped, err := src.ListRegistrySessions(dir)
+	list, skipped, err := session.ListRegistry(dir)
 	for _, s := range skipped {
 		cmdLog.Warnf("skipping %v", s)
 	}
@@ -119,11 +120,11 @@ func listSessions() ([]src.SessionJSON, error) {
 
 // killSession ends the session name names through the running server, or
 // through its host when there is none.
-func killSession(name string) (src.SessionEnded, error) {
+func killSession(name string) (session.Ended, error) {
 	path := "/sessions/" + url.PathEscape(name) + "?wait=1"
-	data, err := requestRunningServer(http.MethodDelete, path, nil, src.SESSION_KILL_WAIT+5*time.Second)
+	data, err := requestRunningServer(http.MethodDelete, path, nil, session.KILL_WAIT+5*time.Second)
 	if err == nil {
-		var ended src.SessionEnded
+		var ended session.Ended
 		if err := json.Unmarshal(data, &ended); err != nil {
 			return ended, fmt.Errorf("the server's answer: %w", err)
 		}
@@ -131,18 +132,18 @@ func killSession(name string) (src.SessionEnded, error) {
 	}
 	var status *errServerStatus
 	if errors.As(err, &status) && status.Status == http.StatusNotFound && status.Reason != "" {
-		return src.SessionEnded{}, errors.New(status.Reason)
+		return session.Ended{}, errors.New(status.Reason)
 	}
 	if !serverDown(err) {
-		return src.SessionEnded{}, fmt.Errorf("couldn't ask the b3tty server: %w", err)
+		return session.Ended{}, fmt.Errorf("couldn't ask the b3tty server: %w", err)
 	}
 	dir, err := src.SessionRegistryDir()
 	if err != nil {
-		return src.SessionEnded{}, err
+		return session.Ended{}, err
 	}
-	ended, err := src.KillRegistrySession(dir, name)
-	if errors.Is(err, src.ErrSessionNotFound) {
-		return ended, errors.New(strings.TrimPrefix(err.Error(), src.ErrSessionNotFound.Error()+": "))
+	ended, err := session.KillFromRegistry(dir, name)
+	if errors.Is(err, session.ErrNotFound) {
+		return ended, errors.New(strings.TrimPrefix(err.Error(), session.ErrNotFound.Error()+": "))
 	}
 	return ended, err
 }
@@ -156,7 +157,7 @@ func sessionLabel(id, nickname string) string {
 }
 
 // sessionEndedMessage says how a kill went.
-func sessionEndedMessage(e src.SessionEnded) string {
+func sessionEndedMessage(e session.Ended) string {
 	label := sessionLabel(e.ID, e.Nickname)
 	switch {
 	case !e.Ended:
@@ -172,11 +173,11 @@ func sessionEndedMessage(e src.SessionEnded) string {
 }
 
 // sessionStateLabel is a state as the session manager dialog words it.
-func sessionStateLabel(s src.SessionState) string {
+func sessionStateLabel(s session.State) string {
 	switch s {
-	case src.SessionNotResp:
+	case session.StateNotResponding:
 		return "not responding"
-	case src.SessionOldHost:
+	case session.StateOldHost:
 		return "older version"
 	}
 	return string(s)
@@ -189,7 +190,7 @@ func orDash(s string) string {
 	return s
 }
 
-func printSessionTable(list []src.SessionJSON) {
+func printSessionTable(list []session.JSON) {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "ID\tNICKNAME\tMODE\tSTATE\tSIZE\tCREATED\tATTACHED")
 	for _, s := range list {
