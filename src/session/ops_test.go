@@ -358,6 +358,11 @@ func TestKillRegistrySessionRealHost(t *testing.T) {
 	require.NoError(t, syscall.Kill(stopped.PID, syscall.SIGSTOP))
 	o := newRegistryOps(dir)
 	o.termGrace = 200 * time.Millisecond
+	// The stopped host never answers, so list and kill each wait out the
+	// hello timeout: keep it short rather than SCAN_HELLO_TIMEOUT.
+	o.dial = func(socket string) (*Remote, HelloReplyMsg, error) {
+		return dialRemoteSession(socket, 200*time.Millisecond)
+	}
 	list, _, err = o.list()
 	require.NoError(t, err)
 	require.Len(t, list, 1)

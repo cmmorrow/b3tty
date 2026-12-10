@@ -88,7 +88,9 @@ func TestSessionRecord(t *testing.T) {
 				}
 			}
 		}()
-		for i := 0; i < 200; i++ {
+		// Each write fsyncs, which costs milliseconds on macOS: 50 writes
+		// still race the reader against the rename without taking a second.
+		for i := 0; i < 50; i++ {
 			rec := testRecord("0a1b2c3d")
 			rec.PID = 1000 + i
 			rec.Token = strings.Repeat("x", i)
@@ -100,7 +102,7 @@ func TestSessionRecord(t *testing.T) {
 
 		got, err := readSessionRecord(path)
 		require.NoError(t, err)
-		assert.Equal(t, 1199, got.PID)
+		assert.Equal(t, 1049, got.PID)
 		entries, err := os.ReadDir(dir)
 		require.NoError(t, err)
 		require.Len(t, entries, 1)
