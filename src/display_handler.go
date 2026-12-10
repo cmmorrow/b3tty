@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/cmmorrow/b3tty/src/logger"
 )
 
 //go:embed templates/terminal.tmpl
@@ -73,7 +75,7 @@ func resolveProfileName(q url.Values, profiles map[string]Profile) string {
 		if _, ok := profiles[p]; ok {
 			return p
 		}
-		Warnf("profile %s is not a valid profile name; falling back to profile %s", p, DEFAULT_PROFILE_NAME)
+		logger.Warnf("profile %s is not a valid profile name; falling back to profile %s", p, DEFAULT_PROFILE_NAME)
 	}
 	return DEFAULT_PROFILE_NAME
 }
@@ -103,7 +105,7 @@ func (ts *TerminalServer) requireToken(next http.HandlerFunc) http.HandlerFunc {
 			token = ""
 		}
 		if !validateToken(token, ts.Token) {
-			Warnf("%s %s: forbidden: invalid or missing token", r.Method, r.URL.Path)
+			logger.Warnf("%s %s: forbidden: invalid or missing token", r.Method, r.URL.Path)
 			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 			return
 		}
@@ -116,7 +118,7 @@ func (ts *TerminalServer) requireToken(next http.HandlerFunc) http.HandlerFunc {
 // this returns true.
 func requireSameOrigin(w http.ResponseWriter, r *http.Request) bool {
 	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
-		Warnf("%s %s: forbidden: cross-origin request from Sec-Fetch-Site %q", r.Method, r.URL.Path, site)
+		logger.Warnf("%s %s: forbidden: cross-origin request from Sec-Fetch-Site %q", r.Method, r.URL.Path, site)
 		w.WriteHeader(http.StatusForbidden)
 		return true
 	}
@@ -128,7 +130,7 @@ func requireSameOrigin(w http.ResponseWriter, r *http.Request) bool {
 func writeJSON(w http.ResponseWriter, v any, errContext string) {
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(v); err != nil {
-		Errorf("%s response error: %v", errContext, err)
+		logger.Errorf("%s response error: %v", errContext, err)
 	}
 }
 
@@ -150,8 +152,8 @@ func (ts *TerminalServer) displayTermHandler(w http.ResponseWriter, r *http.Requ
 		Nonce       string
 		ShowMenubar string
 	}
-	Debugf(" %s -> %s %s %s", r.RemoteAddr, r.Host, r.Method, redactedURL(r.URL))
-	Debugf("content length: %d", r.ContentLength)
+	logger.Debugf(" %s -> %s %s %s", r.RemoteAddr, r.Host, r.Method, redactedURL(r.URL))
+	logger.Debugf("content length: %d", r.ContentLength)
 
 	// The terminal is only served at "/". Anything else that falls through the
 	// catch-all mux route (e.g. /favicon.ico, /apple-touch-icon.png fetched
@@ -171,32 +173,32 @@ func (ts *TerminalServer) displayTermHandler(w http.ResponseWriter, r *http.Requ
 		// mode ts.token is always "" and validateToken always passes, so this branch
 		// is only reachable in auth mode — but the guard makes the intent explicit.
 		if ts.Token != "" {
-			Debug("requesting mutex lock")
+			logger.Debug("requesting mutex lock")
 			ts.BackoffMu.Lock()
 			ts.FailedAttempts++
 			delay := authBackoffDelay(ts.FailedAttempts)
 			ts.BackoffMu.Unlock()
-			Debug("mutex unlocked")
-			Warnf("%s %s: forbidden: invalid or missing token (attempt %d, delay %s)", r.Method, r.URL.Path, ts.FailedAttempts, delay)
+			logger.Debug("mutex unlocked")
+			logger.Warnf("%s %s: forbidden: invalid or missing token (attempt %d, delay %s)", r.Method, r.URL.Path, ts.FailedAttempts, delay)
 			ts.AuthSleep(delay)
 		} else {
-			Warnf("%s %s: forbidden: invalid or missing token", r.Method, r.URL.Path)
+			logger.Warnf("%s %s: forbidden: invalid or missing token", r.Method, r.URL.Path)
 		}
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
 
-	Debug("requesting mutex lock")
+	logger.Debug("requesting mutex lock")
 	ts.BackoffMu.Lock()
 	ts.FailedAttempts = 0
 	ts.BackoffMu.Unlock()
-	Debug("mutex unlocked")
+	logger.Debug("mutex unlocked")
 
 	ts.StateMu.RLock()
 	firstRun := ts.FirstRun
 	ts.StateMu.RUnlock()
 	if firstRun {
-		Debug("serving first run page....")
+		logger.Debug("serving first run page....")
 		ts.renderSetupPage(w)
 		return
 	}
@@ -227,20 +229,20 @@ func (ts *TerminalServer) displayTermHandler(w http.ResponseWriter, r *http.Requ
 	hasImage := ts.hasBackgroundImage(activeTheme, thm)
 	ts.StateMu.Unlock()
 
-	Debugf("resolved profile name: %s", profileName)
-	Debugf("Theme names: %s", strings.Join(themeNames, ", "))
-	Debugf("Profile names: %s", strings.Join(profileNames, ", "))
+	logger.Debugf("resolved profile name: %s", profileName)
+	logger.Debugf("Theme names: %s", strings.Join(themeNames, ", "))
+	logger.Debugf("Profile names: %s", strings.Join(profileNames, ", "))
 
 	cfgJSON, err := buildConfigJSON(ts.Server, &clientCopy, &thm, hasImage, themeNames, themes, profileNames, activeTheme, ts.ShowMenubar)
 	if err != nil {
-		Errorf("config serialization error: %v", err)
+		logger.Errorf("config serialization error: %v", err)
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 
 	nonce, err := generateToken(16)
 	if err != nil {
-		Errorf("nonce generation error: %v", err)
+		logger.Errorf("nonce generation error: %v", err)
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
@@ -250,12 +252,12 @@ func (ts *TerminalServer) displayTermHandler(w http.ResponseWriter, r *http.Requ
 	w.Header().Set("Content-Security-Policy", csp.String())
 
 	cfgPayload := string(cfgJSON)
-	Debugf("config response body: %s", cfgPayload)
-	Debugf("title: %s", profile.Title)
-	Debugf("nonce: %s", nonce)
+	logger.Debugf("config response body: %s", cfgPayload)
+	logger.Debugf("title: %s", profile.Title)
+	logger.Debugf("nonce: %s", nonce)
 	err = terminalTemplate.Execute(w, TemplateProps{ConfigJSON: template.JS(cfgPayload), Title: profile.Title, ProfileName: profileName, Nonce: nonce, ShowMenubar: ts.ShowMenubar})
 	if err != nil {
-		Errorf("response error: %v", err)
+		logger.Errorf("response error: %v", err)
 		return
 	}
 }
@@ -341,7 +343,7 @@ func (ts *TerminalServer) backgroundHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	Debugf("Serving background image %s", imagePath)
+	logger.Debugf("Serving background image %s", imagePath)
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("ETag", backgroundImageETag(imagePath, info))
 	// A zero modtime keeps ServeContent from sending Last-Modified, leaving the
@@ -381,7 +383,7 @@ func (ts *TerminalServer) serveInstalledBackground(w http.ResponseWriter, r *htt
 		rejectBackground(w, r, status, fmt.Sprintf("installed theme %q: %v", name, err))
 		return
 	}
-	Debugf("Serving background image of installed theme %s", name)
+	logger.Debugf("Serving background image of installed theme %s", name)
 	http.ServeContent(w, r, "background"+t.ImageExt, time.Time{}, bytes.NewReader(data))
 }
 
@@ -411,6 +413,6 @@ func backgroundImageETag(path string, info fs.FileInfo) string {
 // writes status in place of the image. r.URL.Path excludes the query string, so
 // the token is never logged.
 func rejectBackground(w http.ResponseWriter, r *http.Request, status int, reason string) {
-	Warnf("%s %s: %d %s: %s", r.Method, r.URL.Path, status, http.StatusText(status), reason)
+	logger.Warnf("%s %s: %d %s: %s", r.Method, r.URL.Path, status, http.StatusText(status), reason)
 	http.Error(w, http.StatusText(status), status)
 }

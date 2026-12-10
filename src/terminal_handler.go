@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cmmorrow/b3tty/src/logger"
 	"github.com/gorilla/websocket"
 )
 
@@ -70,7 +71,7 @@ func formatCommand(command string) []byte {
 // sessions (reconnects, additional tabs) are deliberately not logged again.
 func (ts *TerminalServer) logFirstSessionTiming() {
 	ts.WSEstablishedOnce.Do(func() {
-		Debugf("time from server start to websocket+pty established: %dms", time.Since(ts.StartTime).Milliseconds())
+		logger.Debugf("time from server start to websocket+pty established: %dms", time.Since(ts.StartTime).Milliseconds())
 	})
 }
 
@@ -127,7 +128,7 @@ func (o *wsOutput) send(p []byte) error {
 	err := o.client.conn.WriteMessage(websocket.BinaryMessage, p)
 	o.client.mu.Unlock()
 	if err != nil {
-		Errorf("write from pty: %v", err)
+		logger.Errorf("write from pty: %v", err)
 		o.failOnce.Do(func() { close(o.failed) })
 	}
 	return err
@@ -171,14 +172,14 @@ type sessionControl struct {
 func writeControl(client *wsClient, msg any) {
 	data, err := json.Marshal(msg)
 	if err != nil {
-		Errorf("control message: %v", err)
+		logger.Errorf("control message: %v", err)
 		return
 	}
 	client.mu.Lock()
 	defer client.mu.Unlock()
 	client.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	if err := client.conn.WriteMessage(websocket.TextMessage, data); err != nil {
-		Debugf("write control message: %v", err)
+		logger.Debugf("write control message: %v", err)
 	}
 }
 
@@ -202,14 +203,14 @@ func writeControl(client *wsClient, msg any) {
 // "attached" control message and the replay; a goroutine forwards
 // WebSocket input and resizes to the session.
 func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request) {
-	Debugf(" %s -> %s %s %s", r.RemoteAddr, r.Host, r.Method, redactedURL(r.URL))
-	Debugf("content length: %d", r.ContentLength)
+	logger.Debugf(" %s -> %s %s %s", r.RemoteAddr, r.Host, r.Method, redactedURL(r.URL))
+	logger.Debugf("content length: %d", r.ContentLength)
 	// Checked before the upgrade: the upgrader's Origin check only stops
 	// browsers on other sites, and lets through any client that sends no
 	// Origin header at all, so without the token anyone who could reach the
 	// port could open a shell.
 	if !ts.pageTokenValid(r) {
-		Warnf("%s %s: forbidden: invalid or missing token", r.Method, r.URL.Path)
+		logger.Warnf("%s %s: forbidden: invalid or missing token", r.Method, r.URL.Path)
 		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 		return
 	}
@@ -252,7 +253,7 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 
 	ws, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
-		Errorf("upgrader error: %v", err)
+		logger.Errorf("upgrader error: %v", err)
 		return
 	}
 	defer ws.Close()
@@ -296,19 +297,19 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 		if err != nil && mode == SessionPersistent {
 			// A persistent session needs its own host; the tab still gets a
 			// shell, as a quick session, which runs in the server.
-			Warnf("start persistent session: %v; opening a quick session instead", err)
+			logger.Warnf("start persistent session: %v; opening a quick session instead", err)
 			opts.Mode = SessionQuick
 			info, sess, err = ts.Sessions.Create(opts)
 		}
 		if err != nil {
-			Errorf("start session: %v", err)
+			logger.Errorf("start session: %v", err)
 			return
 		}
 		created = info.Mode == SessionPersistent
 	} else {
 		var ok bool
 		if sess, info, ok = ts.Sessions.Get(attachID); !ok {
-			Warnf("session %s ended before it could be attached", attachID)
+			logger.Warnf("session %s ended before it could be attached", attachID)
 			return
 		}
 	}
@@ -330,7 +331,7 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 
 	clientID, err := newSessionID()
 	if err != nil {
-		Errorf("client id: %v", err)
+		logger.Errorf("client id: %v", err)
 		if !persistent {
 			_ = sess.Kill()
 		}
@@ -351,7 +352,7 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 		takeoverOnce.Do(func() { close(takenOver) })
 	})
 	if err != nil {
-		Errorf("attach session: %v", err)
+		logger.Errorf("attach session: %v", err)
 		return
 	}
 	attached := sessionControl{Type: "session", State: "attached", AltScreen: altScreen}
@@ -371,7 +372,7 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 	out.start(replay)
 	if persistent && query.Has("cols") && query.Has("rows") && orgCols > 0 && orgRows > 0 {
 		if err := ts.Sessions.Resize(info.ID, orgCols, orgRows); err != nil {
-			Errorf("resize session %s: %v", info.ID, err)
+			logger.Errorf("resize session %s: %v", info.ID, err)
 		}
 	}
 	where := "session host"
@@ -382,7 +383,7 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 	if attachID != "" {
 		verb = "attached"
 	}
-	Debugf("session %s: %s %s in %dms", info.ID, where, verb, time.Since(spawnStart).Milliseconds())
+	logger.Debugf("session %s: %s %s in %dms", info.ID, where, verb, time.Since(spawnStart).Milliseconds())
 	ts.logFirstSessionTiming()
 
 	// done is closed just before the handler closes the WebSocket on its
@@ -404,7 +405,7 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 				case <-done:
 					// ws.Close() was called by us after the session ended or
 					// was taken over — not an error.
-					Warn("websocket closed after terminal session ended")
+					logger.Warn("websocket closed after terminal session ended")
 				default:
 					switch err.(type) {
 					case *websocket.CloseError:
@@ -412,14 +413,14 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 						// browser speculative loads (e.g. Safari paste-to-address-bar
 						// prefetch) rather than genuine session failures.
 						if time.Since(connectedAt) < 3*time.Second {
-							Debugf("websocket closed after %s (likely speculative browser load)", time.Since(connectedAt).Round(time.Millisecond))
+							logger.Debugf("websocket closed after %s (likely speculative browser load)", time.Since(connectedAt).Round(time.Millisecond))
 						} else if persistent {
-							Debugf("session %s: websocket closed; detaching", info.ID)
+							logger.Debugf("session %s: websocket closed; detaching", info.ID)
 						} else {
-							Warn("cannot read from websocket: unexpectedly closed")
+							logger.Warn("cannot read from websocket: unexpectedly closed")
 						}
 					default:
-						Errorf("websocket read: %v", err)
+						logger.Errorf("websocket read: %v", err)
 					}
 				}
 				return
@@ -430,21 +431,21 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 			if msgType == websocket.TextMessage {
 				if cols, rows, ok := parseResizeMessage(message); ok {
 					if cols == 0 || rows == 0 {
-						Warnf("ignoring resize to invalid dimensions: cols=%d rows=%d", cols, rows)
+						logger.Warnf("ignoring resize to invalid dimensions: cols=%d rows=%d", cols, rows)
 						continue
 					}
-					Debugf("resizing to %d, %d", cols, rows)
+					logger.Debugf("resizing to %d, %d", cols, rows)
 					if err := ts.Sessions.Resize(info.ID, cols, rows); err != nil {
-						Errorf("error calling pty resize: %v", err)
+						logger.Errorf("error calling pty resize: %v", err)
 					}
 					continue
 				}
 			}
 			if _, err := sess.Write(message); err != nil {
 				if errors.Is(err, os.ErrClosed) {
-					Debugf("write to pty: %v", err)
+					logger.Debugf("write to pty: %v", err)
 				} else {
-					Errorf("write to pty: %v", err)
+					logger.Errorf("write to pty: %v", err)
 				}
 				return
 			}
@@ -471,7 +472,7 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 			writeControl(client, sessionControl{Type: "session", State: "disconnected"})
 		}
 	case <-takenOver:
-		Debugf("session %s: taken over by another client", info.ID)
+		logger.Debugf("session %s: taken over by another client", info.ID)
 		writeControl(client, sessionControl{Type: "session", State: "taken-over"})
 	case <-out.failed:
 	case <-inputDone:

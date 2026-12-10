@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/cmmorrow/b3tty/src/logger"
 )
 
 // The session registry is one JSON file per live session, quick or
@@ -175,7 +177,7 @@ func removeStaleSocket(path string) {
 		return
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		Warnf("remove stale session socket %s: %v", path, err)
+		logger.Warnf("remove stale session socket %s: %v", path, err)
 	}
 }
 

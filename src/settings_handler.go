@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/cmmorrow/b3tty/src/logger"
 	"github.com/gorilla/websocket"
 )
 
@@ -51,7 +52,7 @@ func (ts *TerminalServer) broadcastSettings(terminal TerminalClient) {
 // they take effect only after a restart. Requires Sec-Fetch-Site: same-origin.
 func (ts *TerminalServer) settingsHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" && r.Method != "POST" {
-		Warnf("%s %s: method not allowed", r.Method, r.URL.Path)
+		logger.Warnf("%s %s: method not allowed", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
@@ -75,19 +76,19 @@ func (ts *TerminalServer) settingsHandler(w http.ResponseWriter, r *http.Request
 	r.Body = http.MaxBytesReader(w, r.Body, MAX_REQUEST_BODY_SIZE)
 	var req settingsConfigResponse
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		Warnf("%s %s: bad request: %v", r.Method, r.URL.Path, err)
+		logger.Warnf("%s %s: bad request: %v", r.Method, r.URL.Path, err)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 
 	if !ValidatePortNumber(req.Server.Port) {
-		Warnf("%s %s: bad request: invalid port %d", r.Method, r.URL.Path, req.Server.Port)
+		logger.Warnf("%s %s: bad request: invalid port %d", r.Method, r.URL.Path, req.Server.Port)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 
 	if !ValidateShowMenubar(req.Server.ShowMenubar) {
-		Warnf("%s %s: bad request: invalid show-menubar %q", r.Method, r.URL.Path, req.Server.ShowMenubar)
+		logger.Warnf("%s %s: bad request: invalid show-menubar %q", r.Method, r.URL.Path, req.Server.ShowMenubar)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -97,25 +98,25 @@ func (ts *TerminalServer) settingsHandler(w http.ResponseWriter, r *http.Request
 		req.Terminal.DefaultSession = DEFAULT_SESSION_MODE
 	}
 	if !ValidateDefaultSession(string(req.Terminal.DefaultSession)) {
-		Warnf("%s %s: bad request: invalid default-session %q", r.Method, r.URL.Path, req.Terminal.DefaultSession)
+		logger.Warnf("%s %s: bad request: invalid default-session %q", r.Method, r.URL.Path, req.Terminal.DefaultSession)
 		http.Error(w, fmt.Sprintf("default-session must be %q or %q", SESSION_MODE_QUICK, SESSION_MODE_PERSISTENT), http.StatusBadRequest)
 		return
 	}
 
 	if req.Terminal.FontSize < 1 {
-		Warnf("%s %s: bad request: invalid font-size %d", r.Method, r.URL.Path, req.Terminal.FontSize)
+		logger.Warnf("%s %s: bad request: invalid font-size %d", r.Method, r.URL.Path, req.Terminal.FontSize)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 
 	if req.Terminal.Rows < 10 {
-		Warnf("%s %s: bad request: invalid rows %d (minimum 10)", r.Method, r.URL.Path, req.Terminal.Rows)
+		logger.Warnf("%s %s: bad request: invalid rows %d (minimum 10)", r.Method, r.URL.Path, req.Terminal.Rows)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 
 	if req.Terminal.Columns < 10 {
-		Warnf("%s %s: bad request: invalid columns %d (minimum 10)", r.Method, r.URL.Path, req.Terminal.Columns)
+		logger.Warnf("%s %s: bad request: invalid columns %d (minimum 10)", r.Method, r.URL.Path, req.Terminal.Columns)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -127,12 +128,12 @@ func (ts *TerminalServer) settingsHandler(w http.ResponseWriter, r *http.Request
 	ts.broadcastSettings(req.Terminal)
 
 	if err := SaveSettingsToConfig(ts.ConfigFile, req.Server, req.Terminal); err != nil {
-		Errorf("settings: failed to save config: %v", err)
+		logger.Errorf("settings: failed to save config: %v", err)
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 
-	Debugf("saved settings: server.port=%d noAuth=%v noBrowser=%v showMenubar=%s terminal.fontSize=%d",
+	logger.Debugf("saved settings: server.port=%d noAuth=%v noBrowser=%v showMenubar=%s terminal.fontSize=%d",
 		req.Server.Port, req.Server.NoAuth, req.Server.NoBrowser, req.Server.ShowMenubar, req.Terminal.FontSize)
 
 	writeJSON(w, settingsConfigResponse{

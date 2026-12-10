@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+
+	"github.com/cmmorrow/b3tty/src/logger"
 )
 
 // themeNamesResponse is returned by the endpoints that change which themes
@@ -34,7 +36,7 @@ type importThemeResponse struct {
 // every theme management endpoint requires, and reports whether it did.
 func requireSameOriginPost(w http.ResponseWriter, r *http.Request) bool {
 	if r.Method != "POST" {
-		Warnf("%s %s: method not allowed: %s", r.Method, r.URL.Path, r.Method)
+		logger.Warnf("%s %s: method not allowed: %s", r.Method, r.URL.Path, r.Method)
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return true
 	}
@@ -61,7 +63,7 @@ func (ts *TerminalServer) importThemeHandler(w http.ResponseWriter, r *http.Requ
 		Replace bool   `json:"replace"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Path == "" {
-		Warnf("%s %s: bad request: missing or invalid path", r.Method, r.URL.Path)
+		logger.Warnf("%s %s: bad request: missing or invalid path", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -79,7 +81,7 @@ func (ts *TerminalServer) importThemeHandler(w http.ResponseWriter, r *http.Requ
 		if errors.As(err, &upgrade) {
 			status = http.StatusConflict
 		}
-		Warnf("%s %s: import failed: %v", r.Method, r.URL.Path, err)
+		logger.Warnf("%s %s: import failed: %v", r.Method, r.URL.Path, err)
 		http.Error(w, err.Error(), status)
 		return
 	}
@@ -90,7 +92,7 @@ func (ts *TerminalServer) importThemeHandler(w http.ResponseWriter, r *http.Requ
 	// A new theme joins the Themes menu; the file is written before taking the lock.
 	addedToMenu, err := AddInstalledThemeToMenu(ts.ConfigFile, result)
 	if err != nil {
-		Warnf("%s %s: %v", r.Method, r.URL.Path, err)
+		logger.Warnf("%s %s: %v", r.Method, r.URL.Path, err)
 	}
 	ts.StateMu.Lock()
 	if ts.InstalledThemes == nil {
@@ -113,7 +115,7 @@ func (ts *TerminalServer) importThemeHandler(w http.ResponseWriter, r *http.Requ
 			ts.broadcastTheme(name, themeResp)
 		}
 		ts.broadcastThemeLists()
-		Infof("installed theme %q (version %s by %s)", name, installed.Manifest.ThemeVersion, installed.Manifest.Author)
+		logger.Infof("installed theme %q (version %s by %s)", name, installed.Manifest.ThemeVersion, installed.Manifest.Author)
 	}
 	writeJSON(w, importThemeResponse{
 		Name:       name,
@@ -142,12 +144,12 @@ func (ts *TerminalServer) copyThemeHandler(w http.ResponseWriter, r *http.Reques
 		NewName string `json:"newName"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
-		Warnf("%s %s: bad request: missing or invalid name", r.Method, r.URL.Path)
+		logger.Warnf("%s %s: bad request: missing or invalid name", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	if err := validateThemeName(req.NewName); err != nil {
-		Warnf("%s %s: bad request: %v", r.Method, r.URL.Path, err)
+		logger.Warnf("%s %s: bad request: %v", r.Method, r.URL.Path, err)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -158,12 +160,12 @@ func (ts *TerminalServer) copyThemeHandler(w http.ResponseWriter, r *http.Reques
 	installed := ts.InstalledThemes[req.Name]
 	ts.StateMu.RUnlock()
 	if !ok {
-		Warnf("%s %s: theme %q not found", r.Method, r.URL.Path, req.Name)
+		logger.Warnf("%s %s: theme %q not found", r.Method, r.URL.Path, req.Name)
 		http.Error(w, fmt.Sprintf("theme %q not found", req.Name), http.StatusNotFound)
 		return
 	}
 	if taken {
-		Warnf("%s %s: bad request: theme %q already exists", r.Method, r.URL.Path, req.NewName)
+		logger.Warnf("%s %s: bad request: theme %q already exists", r.Method, r.URL.Path, req.NewName)
 		http.Error(w, fmt.Sprintf("a theme named %q already exists", req.NewName), http.StatusBadRequest)
 		return
 	}
@@ -174,14 +176,14 @@ func (ts *TerminalServer) copyThemeHandler(w http.ResponseWriter, r *http.Reques
 	if sourceKind == ThemeSourceInstalled && installed.HasImage() {
 		var err error
 		if image, err = installed.ReadImage(); err != nil {
-			Errorf("copy-theme: reading the background image of %q: %v", req.Name, err)
+			logger.Errorf("copy-theme: reading the background image of %q: %v", req.Name, err)
 			http.Error(w, fmt.Sprintf("reading the background image of %q: %v", req.Name, err), http.StatusInternalServerError)
 			return
 		}
 	}
 	theme, err := CopyTheme(ts.ConfigFile, req.NewName, source, image, installed.ImageExt)
 	if err != nil {
-		Errorf("copy-theme: %v", err)
+		logger.Errorf("copy-theme: %v", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -194,7 +196,7 @@ func (ts *TerminalServer) copyThemeHandler(w http.ResponseWriter, r *http.Reques
 	ts.StateMu.Unlock()
 
 	ts.broadcastThemeLists()
-	Infof("copied theme %q to %q", req.Name, req.NewName)
+	logger.Infof("copied theme %q to %q", req.Name, req.NewName)
 	writeJSON(w, themeConfigResponse{
 		Theme:              theme,
 		HasBackgroundImage: theme.HasBackgroundImage(),
@@ -219,7 +221,7 @@ func (ts *TerminalServer) deleteThemeHandler(w http.ResponseWriter, r *http.Requ
 		Name string `json:"name"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
-		Warnf("%s %s: bad request: missing or invalid name", r.Method, r.URL.Path)
+		logger.Warnf("%s %s: bad request: missing or invalid name", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -229,18 +231,18 @@ func (ts *TerminalServer) deleteThemeHandler(w http.ResponseWriter, r *http.Requ
 	inMenu := slices.Contains(ts.AvailableThemes, req.Name)
 	ts.StateMu.RUnlock()
 	if !ok {
-		Warnf("%s %s: theme %q not found", r.Method, r.URL.Path, req.Name)
+		logger.Warnf("%s %s: theme %q not found", r.Method, r.URL.Path, req.Name)
 		http.Error(w, fmt.Sprintf("theme %q not found", req.Name), http.StatusNotFound)
 		return
 	}
 	if source == ThemeSourceBuiltin && !inMenu {
-		Warnf("%s %s: bad request: built-in theme %q isn't in the menu", r.Method, r.URL.Path, req.Name)
+		logger.Warnf("%s %s: bad request: built-in theme %q isn't in the menu", r.Method, r.URL.Path, req.Name)
 		http.Error(w, fmt.Sprintf("%q is a built-in theme and isn't in the Themes menu; built-in themes can't be deleted", req.Name), http.StatusBadRequest)
 		return
 	}
 
 	if err := DeleteTheme(ts.ConfigFile, ts.Plugins, req.Name, source); err != nil {
-		Errorf("delete-theme: %v", err)
+		logger.Errorf("delete-theme: %v", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -269,7 +271,7 @@ func (ts *TerminalServer) deleteThemeHandler(w http.ResponseWriter, r *http.Requ
 		ts.broadcastTheme(activeName, activeResp)
 	}
 	ts.broadcastThemeLists()
-	Infof("deleted %s theme %q", source, req.Name)
+	logger.Infof("deleted %s theme %q", source, req.Name)
 	writeJSON(w, themeNamesResponse{ThemeNames: themeNames, Themes: themes}, "delete-theme")
 }
 
@@ -289,7 +291,7 @@ func (ts *TerminalServer) reloadThemesHandler(w http.ResponseWriter, r *http.Req
 
 	configPath, err := resolveConfigPath(ts.ConfigFile)
 	if err != nil {
-		Errorf("reload-themes: %v", err)
+		logger.Errorf("reload-themes: %v", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -299,7 +301,7 @@ func (ts *TerminalServer) reloadThemesHandler(w http.ResponseWriter, r *http.Req
 		keys, err = ConfigKeys{}, nil
 	}
 	if err != nil {
-		Errorf("reload-themes: %v", err)
+		logger.Errorf("reload-themes: %v", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -326,7 +328,7 @@ func (ts *TerminalServer) reloadThemesHandler(w http.ResponseWriter, r *http.Req
 		ts.broadcastTheme(activeName, activeResp)
 	}
 	ts.broadcastThemeLists()
-	Debugf("reloaded themes")
+	logger.Debugf("reloaded themes")
 	writeJSON(w, themeNamesResponse{ThemeNames: themeNames, Themes: themes}, "reload-themes")
 }
 

@@ -1,4 +1,6 @@
-package src
+// Package logger writes b3tty's leveled log lines: timestamped for the server
+// (Info, Warnf, ...) and plain for CLI commands (CommandLogger).
+package logger
 
 import (
 	"fmt"
@@ -54,6 +56,11 @@ var debugEnabled atomic.Bool
 // SetDebug enables or disables debug-level logging.
 func SetDebug(enabled bool) {
 	debugEnabled.Store(enabled)
+}
+
+// DebugEnabled reports whether debug-level logging is on.
+func DebugEnabled() bool {
+	return debugEnabled.Load()
 }
 
 func init() {

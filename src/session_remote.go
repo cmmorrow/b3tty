@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/cmmorrow/b3tty/src/logger"
 )
 
 // REMOTE_SESSION_ATTACH_TIMEOUT bounds how long Attach waits for a host's
@@ -248,7 +250,7 @@ func (s *RemoteSession) readLoop() {
 		msg, err := dec.Next()
 		if err != nil {
 			if errors.Is(err, ErrMalformedPayload) {
-				Warnf("session %s: %v", s.id, err)
+				logger.Warnf("session %s: %v", s.id, err)
 				continue
 			}
 			break
@@ -272,9 +274,9 @@ func (s *RemoteSession) readLoop() {
 			if strings.HasPrefix(m.Message, "attach:") && s.failPending(errors.New(m.Message)) {
 				continue
 			}
-			Warnf("session %s: host: %s", s.id, m.Message)
+			logger.Warnf("session %s: host: %s", s.id, m.Message)
 		default:
-			Debugf("session %s: ignoring %s message", s.id, msg.frameType())
+			logger.Debugf("session %s: ignoring %s message", s.id, msg.frameType())
 		}
 	}
 	_ = s.conn.Close()
@@ -285,7 +287,7 @@ func (s *RemoteSession) readLoop() {
 	s.failPending(fmt.Errorf("session %s: %w", s.id, os.ErrClosed))
 	// The manager logs a session that ended (SessionManager.watch).
 	if !exited && !closing {
-		Warnf("session %s: lost the connection to its host", s.id)
+		logger.Warnf("session %s: lost the connection to its host", s.id)
 	}
 	close(s.done)
 }

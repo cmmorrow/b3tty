@@ -13,6 +13,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/cmmorrow/b3tty/src/logger"
 )
 
 // A session host is a process that owns one Session and serves the session
@@ -159,7 +161,7 @@ func (h *sessionHost) acceptLoop() {
 		conn, err := h.ln.Accept()
 		if err != nil {
 			if !errors.Is(err, net.ErrClosed) {
-				Errorf("session host: accept: %v", err)
+				logger.Errorf("session host: accept: %v", err)
 				// A persistent error (e.g. out of fds) would spin; back off.
 				time.Sleep(100 * time.Millisecond)
 				h.mu.Lock()
@@ -235,7 +237,7 @@ func (c *hostConn) serve() {
 				continue
 			}
 			if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
-				Debugf("session host: read: %v", err)
+				logger.Debugf("session host: read: %v", err)
 			}
 			return
 		}

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cmmorrow/b3tty/src/logger"
 	"github.com/google/shlex"
 	"gopkg.in/yaml.v3"
 )
@@ -296,7 +297,7 @@ func NewTermConfig(srv *Server, clnt *TerminalClient, thm *Theme, themeNames []s
 		Theme:              *thm,
 		Uri:                srv.URL.Hostname(),
 		Port:               srv.Port(),
-		Debug:              debugEnabled.Load(),
+		Debug:              logger.DebugEnabled(),
 		HasBackgroundImage: thm.HasBackgroundImage(),
 		ThemeNames:         themeNames,
 		Themes:             themes,

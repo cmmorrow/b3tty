@@ -13,6 +13,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/cmmorrow/b3tty/src/logger"
 	"github.com/creack/pty"
 )
 
@@ -120,9 +121,9 @@ func newLocalSession(opts SessionOptions) (*localSession, error) {
 		return nil, fmt.Errorf("apply profile to command: %w", err)
 	}
 
-	Debugf("cols: %d", opts.Cols)
-	Debugf("rows: %d", opts.Rows)
-	Debug("starting pty....")
+	logger.Debugf("cols: %d", opts.Cols)
+	logger.Debugf("rows: %d", opts.Rows)
+	logger.Debug("starting pty....")
 	ptmx, err := pty.StartWithSize(c, &pty.Winsize{Cols: opts.Cols, Rows: opts.Rows})
 	if err != nil {
 		return nil, fmt.Errorf("start pty: %w", err)
@@ -253,16 +254,16 @@ func (s *localSession) readLoop() {
 	buf := make([]byte, BUFFER_SIZE)
 	for {
 		n, err := s.ptmx.Read(buf)
-		Debugf("bytes read from buffer: %d", n)
+		logger.Debugf("bytes read from buffer: %d", n)
 		if err != nil {
 			switch {
 			case errors.Is(err, io.EOF):
-				Info("terminal session closed")
+				logger.Info("terminal session closed")
 			case errors.Is(err, os.ErrClosed):
 				// Kill closed the master.
-				Debug("terminal session killed")
+				logger.Debug("terminal session killed")
 			default:
-				Errorf("pty read: %v", err)
+				logger.Errorf("pty read: %v", err)
 			}
 			_ = s.Kill()
 			_ = s.cmd.Wait()
@@ -303,9 +304,9 @@ func (s *localSession) runCommands(commands []string, sleep func(time.Duration))
 		}
 		if _, err := s.Write(formatCommand(command)); err != nil {
 			if errors.Is(err, os.ErrClosed) {
-				Debugf("write to pty: %v", err)
+				logger.Debugf("write to pty: %v", err)
 			} else {
-				Errorf("write to pty: %v", err)
+				logger.Errorf("write to pty: %v", err)
 			}
 			_ = s.Kill()
 			return

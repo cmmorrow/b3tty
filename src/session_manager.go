@@ -7,6 +7,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/cmmorrow/b3tty/src/logger"
 )
 
 // SESSION_SHUTDOWN_WAIT bounds how long Shutdown waits for the sessions it
@@ -222,7 +224,7 @@ func (m *SessionManager) Create(o NewSessionOptions) (SessionInfo, Session, erro
 			if o.Mode == SessionPersistent {
 				return abandon(err)
 			}
-			Warnf("session %s: %v", id, err)
+			logger.Warnf("session %s: %v", id, err)
 		} else {
 			ms.hasRecord = true
 		}
@@ -257,7 +259,7 @@ func (m *SessionManager) adopt(sess Session, info SessionInfo, token string) err
 	}
 	clash := m.checkAddLocked(info.ID, info.Nickname) != nil
 	if clash {
-		Warnf("session %s: clearing nickname %q, which another session already has", info.ID, info.Nickname)
+		logger.Warnf("session %s: clearing nickname %q, which another session already has", info.ID, info.Nickname)
 		info.Nickname = ""
 	}
 	ms.info = info
@@ -277,7 +279,7 @@ func (m *SessionManager) removeRecord(id string) {
 		return
 	}
 	if err := removeSessionRecord(m.opts.RegistryDir, id); err != nil {
-		Warnf("session %s: remove registry file: %v", id, err)
+		logger.Warnf("session %s: remove registry file: %v", id, err)
 	}
 }
 
@@ -388,18 +390,18 @@ func (m *SessionManager) watch(id string, ms *managedSession) {
 			code = "unknown"
 			removeStaleSocket(info.Socket)
 		}
-		Infof("session %s %q (%s) ended with exit code %s at %s",
+		logger.Infof("session %s %q (%s) ended with exit code %s at %s",
 			id, info.Nickname, info.Mode, code, time.Now().Format(time.RFC3339))
 	case info.Mode == SessionQuick:
 		// A quick session runs in the server and has no host to keep.
-		Debugf("session %s: quick session closed", id)
+		logger.Debugf("session %s: quick session closed", id)
 	case dropped && !closed:
 		// The connection broke but the host may still be running: dial it
 		// again, or list it as kill-only, so it never goes unlisted.
 		m.reconnect(info, ms.token)
 		return
 	default:
-		Debugf("session %s: disconnected from its host; keeping its registry file", id)
+		logger.Debugf("session %s: disconnected from its host; keeping its registry file", id)
 		return
 	}
 	if ms.hasRecord {

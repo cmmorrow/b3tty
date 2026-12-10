@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/cmmorrow/b3tty/src"
+	"github.com/cmmorrow/b3tty/src/logger"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
@@ -19,7 +20,7 @@ var Version = "latest"
 var startTime = time.Now()
 
 var cfgFile string
-var cmdLog = src.NewCommandLogger()
+var cmdLog = logger.NewCommandLogger()
 var profiles map[string]src.Profile
 var configFileFound bool
 var activeThemeName string
@@ -116,21 +117,21 @@ func initConfig() {
 		switch err.(type) {
 		case viper.ConfigFileNotFoundError:
 			if len(cfgFile) > 0 {
-				src.Warnf("%s not found", cfgFile)
+				logger.Warnf("%s not found", cfgFile)
 			}
 		default:
 			f := ""
 			if len(cfgFile) > 0 {
 				f = cfgFile
 			}
-			src.Errorf("error loading config file %s", f)
+			logger.Errorf("error loading config file %s", f)
 			os.Exit(1)
 		}
 	}
 
 	var storeErr error
 	if pluginStore, storeErr = src.DefaultPluginStore(); storeErr != nil {
-		src.Warnf("installed themes are not available: %v", storeErr)
+		logger.Warnf("installed themes are not available: %v", storeErr)
 	}
 
 	configFileFound = viper.ConfigFileUsed() != "" || cfgFile != ""
@@ -139,7 +140,7 @@ func initConfig() {
 	}
 
 	configPath := viper.ConfigFileUsed()
-	src.Debugf("using config file: %s", configPath)
+	logger.Debugf("using config file: %s", configPath)
 
 	// Pre-seed the decode target with the current flag values. Cobra parses
 	// flags before OnInitialize runs, so each field already holds the CLI

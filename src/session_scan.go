@@ -11,6 +11,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/cmmorrow/b3tty/src/logger"
 )
 
 // The startup scan (ScanRegistry) reconnects a new server to the sessions
@@ -77,7 +79,7 @@ func checkHostProcessWith(readArgs func(pid int) ([]string, error), pid int, id 
 		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
 			return hostProcessGone
 		}
-		Debugf("session %s: can't read the arguments of pid %d: %v", id, pid, err)
+		logger.Debugf("session %s: can't read the arguments of pid %d: %v", id, pid, err)
 		return hostProcessHost
 	}
 	if isSessionHostArgs(args, id) {
@@ -235,7 +237,7 @@ func (m *SessionManager) scanRegistry() map[string]scanOutcome {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
-			Warnf("session registry: %v", err)
+			logger.Warnf("session registry: %v", err)
 		}
 		return results
 	}
@@ -245,9 +247,9 @@ func (m *SessionManager) scanRegistry() map[string]scanOutcome {
 		name := e.Name()
 		switch {
 		case strings.HasPrefix(name, sessionRecordTempPrefix):
-			Debugf("session registry: removing leftover temp file %s", name)
+			logger.Debugf("session registry: removing leftover temp file %s", name)
 			if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-				Warnf("session registry: %v", err)
+				logger.Warnf("session registry: %v", err)
 			}
 		case strings.HasSuffix(name, ".json"):
 			records[strings.TrimSuffix(name, ".json")] = true
@@ -257,7 +259,7 @@ func (m *SessionManager) scanRegistry() map[string]scanOutcome {
 	}
 	for _, name := range sockets {
 		if !records[strings.TrimSuffix(name, ".sock")] {
-			Debugf("session registry: removing socket %s, which has no registry file", name)
+			logger.Debugf("session registry: removing socket %s, which has no registry file", name)
 			removeStaleSocket(filepath.Join(dir, name))
 		}
 	}
@@ -270,7 +272,7 @@ func (m *SessionManager) scanRegistry() map[string]scanOutcome {
 	for _, id := range ids {
 		rec, err := readSessionRecord(sessionRecordPath(dir, id))
 		if err != nil {
-			Warnf("session registry: skipping %v", err)
+			logger.Warnf("session registry: skipping %v", err)
 			results[id] = scanSkipped
 			continue
 		}
@@ -296,7 +298,7 @@ func (m *SessionManager) scanRecord(rec SessionRecord) scanOutcome {
 		}
 		_ = rs.Close()
 		m.removeRecord(rec.ID)
-		Infof("session %s: ended the quick session left over from the previous server", rec.ID)
+		logger.Infof("session %s: ended the quick session left over from the previous server", rec.ID)
 		return scanQuickEnded
 
 	case err == nil:
@@ -316,17 +318,17 @@ func (m *SessionManager) scanRecord(rec SessionRecord) scanOutcome {
 			// Written without one somehow; give it one so part of the
 			// registry isn't unreachable by URL.
 			if token, err = generateToken(TOKEN_LENGTH); err != nil {
-				Warnf("session %s: token: %v", rec.ID, err)
+				logger.Warnf("session %s: token: %v", rec.ID, err)
 			} else if err := writeSessionRecord(dir, newSessionRecord(info, token)); err != nil {
-				Warnf("session %s: %v", rec.ID, err)
+				logger.Warnf("session %s: %v", rec.ID, err)
 			}
 		}
 		if err := m.adopt(rs, info, token); err != nil {
-			Warnf("session %s: adopt: %v", rec.ID, err)
+			logger.Warnf("session %s: adopt: %v", rec.ID, err)
 			_ = rs.Close()
 			return scanSkipped
 		}
-		Debugf("session %s: adopted persistent session %q (pid %d)", rec.ID, hello.Nickname, hello.PID)
+		logger.Debugf("session %s: adopted persistent session %q (pid %d)", rec.ID, hello.Nickname, hello.PID)
 		return scanAdopted
 
 	case IsVersionMismatch(err):
@@ -351,21 +353,21 @@ func (m *SessionManager) scanRecord(rec SessionRecord) scanOutcome {
 		sess := newUnreachableSession(rec.ID, pid, syscall.SIGTERM, m.opts.HostProcess, m.opts.PollInterval)
 		if err := m.adopt(sess, info, rec.Token); err != nil {
 			sess.close()
-			Warnf("session %s: %v", rec.ID, err)
+			logger.Warnf("session %s: %v", rec.ID, err)
 			return scanSkipped
 		}
-		Warnf("session %s: its host runs an older b3tty (%v); it can only be killed", rec.ID, err)
+		logger.Warnf("session %s: its host runs an older b3tty (%v); it can only be killed", rec.ID, err)
 		return scanOldVersion
 	}
 
 	switch m.opts.HostProcess(rec.PID, rec.ID) {
 	case hostProcessGone:
-		Infof("session %s (%s): ended while the server was down, exit code unknown", rec.ID, rec.Mode)
+		logger.Infof("session %s (%s): ended while the server was down, exit code unknown", rec.ID, rec.Mode)
 		removeStaleSocket(rec.Socket)
 		m.removeRecord(rec.ID)
 		return scanEndedWhenDown
 	case hostProcessOther:
-		Infof("session %s (%s): ended while the server was down, exit code unknown (pid %d is now another process)", rec.ID, rec.Mode, rec.PID)
+		logger.Infof("session %s (%s): ended while the server was down, exit code unknown (pid %d is now another process)", rec.ID, rec.Mode, rec.PID)
 		removeStaleSocket(rec.Socket)
 		m.removeRecord(rec.ID)
 		return scanOtherProcess
@@ -375,7 +377,7 @@ func (m *SessionManager) scanRecord(rec SessionRecord) scanOutcome {
 		_ = syscall.Kill(rec.PID, syscall.SIGKILL)
 		removeStaleSocket(rec.Socket)
 		m.removeRecord(rec.ID)
-		Infof("session %s: killed the unresponsive quick session left over from the previous server", rec.ID)
+		logger.Infof("session %s: killed the unresponsive quick session left over from the previous server", rec.ID)
 		return scanQuickEnded
 	}
 	info := SessionInfo{
@@ -390,10 +392,10 @@ func (m *SessionManager) scanRecord(rec SessionRecord) scanOutcome {
 	sess := newUnreachableSession(rec.ID, rec.PID, syscall.SIGKILL, m.opts.HostProcess, m.opts.PollInterval)
 	if aerr := m.adopt(sess, info, rec.Token); aerr != nil {
 		sess.close()
-		Warnf("session %s: %v", rec.ID, aerr)
+		logger.Warnf("session %s: %v", rec.ID, aerr)
 		return scanSkipped
 	}
-	Warnf("session %s: its host (pid %d) is not responding (%v); it can only be killed", rec.ID, rec.PID, err)
+	logger.Warnf("session %s: its host (pid %d) is not responding (%v); it can only be killed", rec.ID, rec.PID, err)
 	return scanNotResponding
 }
 
@@ -415,15 +417,15 @@ func (m *SessionManager) reconnect(info SessionInfo, token string) {
 		info.ClientID, info.State = "", sessionStateNone
 		if aerr := m.adopt(rs, info, token); aerr != nil {
 			_ = rs.Close()
-			Warnf("session %s: reconnect: %v", id, aerr)
+			logger.Warnf("session %s: reconnect: %v", id, aerr)
 			return
 		}
-		Infof("session %s: reconnected to its host", id)
+		logger.Infof("session %s: reconnected to its host", id)
 		return
 	}
 	switch m.opts.HostProcess(info.PID, id) {
 	case hostProcessGone, hostProcessOther:
-		Infof("session %s %q (%s) ended with exit code unknown at %s: lost the connection to its host",
+		logger.Infof("session %s %q (%s) ended with exit code unknown at %s: lost the connection to its host",
 			id, info.Nickname, info.Mode, time.Now().Format(time.RFC3339))
 		removeStaleSocket(info.Socket)
 		m.removeRecord(id)
@@ -438,8 +440,8 @@ func (m *SessionManager) reconnect(info SessionInfo, token string) {
 	sess := newUnreachableSession(id, info.PID, sig, m.opts.HostProcess, m.opts.PollInterval)
 	if aerr := m.adopt(sess, info, token); aerr != nil {
 		sess.close()
-		Warnf("session %s: %v", id, aerr)
+		logger.Warnf("session %s: %v", id, aerr)
 		return
 	}
-	Warnf("session %s: its host (pid %d) is not responding (%v); it can only be killed", id, info.PID, err)
+	logger.Warnf("session %s: its host (pid %d) is not responding (%v); it can only be killed", id, info.PID, err)
 }

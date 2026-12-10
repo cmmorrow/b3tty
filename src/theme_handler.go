@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"sort"
 	"time"
+
+	"github.com/cmmorrow/b3tty/src/logger"
 )
 
 //go:embed default_themes/b3tty_dark.json
@@ -44,7 +46,7 @@ func GetBuiltinThemeNames() []string {
 // theme selector components.
 func (ts *TerminalServer) themePaletteHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" {
-		Warnf("%s %s: method not allowed: %s", r.Method, r.URL.Path, r.Method)
+		logger.Warnf("%s %s: method not allowed: %s", r.Method, r.URL.Path, r.Method)
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
@@ -53,7 +55,7 @@ func (ts *TerminalServer) themePaletteHandler(w http.ResponseWriter, r *http.Req
 	t, _, ok := ts.resolveTheme(name)
 	ts.StateMu.RUnlock()
 	if !ok {
-		Warnf("unknown theme name: %q", name)
+		logger.Warnf("unknown theme name: %q", name)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -87,7 +89,7 @@ func (ts *TerminalServer) themeConfigHandler(w http.ResponseWriter, r *http.Requ
 	switch r.Method {
 	case "GET", "POST":
 	default:
-		Warnf("%s %s: method not allowed: %s", r.Method, r.URL.Path, r.Method)
+		logger.Warnf("%s %s: method not allowed: %s", r.Method, r.URL.Path, r.Method)
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
@@ -98,7 +100,7 @@ func (ts *TerminalServer) themeConfigHandler(w http.ResponseWriter, r *http.Requ
 	}
 	name := r.URL.Query().Get("name")
 	if name == "" {
-		Warnf("%s %s: bad request: missing name parameter", r.Method, r.URL.Path)
+		logger.Warnf("%s %s: bad request: missing name parameter", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -117,7 +119,7 @@ func (ts *TerminalServer) themeConfigHandler(w http.ResponseWriter, r *http.Requ
 		ts.addMenuTheme(name)
 		ts.StateMu.Unlock()
 		if err := ActivateThemeInConfig(ts.ConfigFile, name); err != nil {
-			Errorf("theme-config: failed to update config: %v", err)
+			logger.Errorf("theme-config: failed to update config: %v", err)
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
@@ -140,7 +142,7 @@ func (ts *TerminalServer) themeConfigHandler(w http.ResponseWriter, r *http.Requ
 // POST /add-theme  body: {"theme":"<name>"}
 func (ts *TerminalServer) addThemeHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
-		Warnf("%s %s: method not allowed: %s", r.Method, r.URL.Path, r.Method)
+		logger.Warnf("%s %s: method not allowed: %s", r.Method, r.URL.Path, r.Method)
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
@@ -153,7 +155,7 @@ func (ts *TerminalServer) addThemeHandler(w http.ResponseWriter, r *http.Request
 		Theme string `json:"theme"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Theme == "" {
-		Warnf("%s %s: bad request: missing or invalid theme", r.Method, r.URL.Path)
+		logger.Warnf("%s %s: bad request: missing or invalid theme", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -162,7 +164,7 @@ func (ts *TerminalServer) addThemeHandler(w http.ResponseWriter, r *http.Request
 	theme, _, ok := ts.resolveTheme(req.Theme)
 	if !ok {
 		ts.StateMu.Unlock()
-		Warnf("%s %s: unknown theme %q", r.Method, r.URL.Path, req.Theme)
+		logger.Warnf("%s %s: unknown theme %q", r.Method, r.URL.Path, req.Theme)
 		http.NotFound(w, r)
 		return
 	}
@@ -175,12 +177,12 @@ func (ts *TerminalServer) addThemeHandler(w http.ResponseWriter, r *http.Request
 	ts.StateMu.Unlock()
 
 	if err := ActivateThemeInConfig(ts.ConfigFile, req.Theme); err != nil {
-		Errorf("add-theme: failed to update config: %v", err)
+		logger.Errorf("add-theme: failed to update config: %v", err)
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 
-	Debugf("added theme %q", req.Theme)
+	logger.Debugf("added theme %q", req.Theme)
 	resp := themeConfigResponse{
 		Theme:              theme,
 		HasBackgroundImage: hasImage,
@@ -197,7 +199,7 @@ func (ts *TerminalServer) addThemeHandler(w http.ResponseWriter, r *http.Request
 // POST /edit-theme  body: {"name":"<name>","theme":{...Theme fields...}}
 func (ts *TerminalServer) editThemeHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
-		Warnf("%s %s: method not allowed: %s", r.Method, r.URL.Path, r.Method)
+		logger.Warnf("%s %s: method not allowed: %s", r.Method, r.URL.Path, r.Method)
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
@@ -211,12 +213,12 @@ func (ts *TerminalServer) editThemeHandler(w http.ResponseWriter, r *http.Reques
 		Theme Theme  `json:"theme"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		Warnf("%s %s: bad request: %v", r.Method, r.URL.Path, err)
+		logger.Warnf("%s %s: bad request: %v", r.Method, r.URL.Path, err)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	if req.Name == "" {
-		Warnf("%s %s: bad request: missing name", r.Method, r.URL.Path)
+		logger.Warnf("%s %s: bad request: missing name", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -226,7 +228,7 @@ func (ts *TerminalServer) editThemeHandler(w http.ResponseWriter, r *http.Reques
 	_, source, _ := ts.resolveTheme(req.Name)
 	ts.StateMu.RUnlock()
 	if source == ThemeSourceBuiltin || source == ThemeSourceInstalled {
-		Warnf("%s %s: bad request: %s theme %q", r.Method, r.URL.Path, source, req.Name)
+		logger.Warnf("%s %s: bad request: %s theme %q", r.Method, r.URL.Path, source, req.Name)
 		kind := "a built-in"
 		if source == ThemeSourceInstalled {
 			kind = "an installed"
@@ -235,7 +237,7 @@ func (ts *TerminalServer) editThemeHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err := ValidateTheme(&req.Theme); err != nil {
-		Warnf("%s %s: bad request: %v", r.Method, r.URL.Path, err)
+		logger.Warnf("%s %s: bad request: %v", r.Method, r.URL.Path, err)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -244,7 +246,7 @@ func (ts *TerminalServer) editThemeHandler(w http.ResponseWriter, r *http.Reques
 	// resolves to a valid image, so a bad path is never saved.
 	if req.Theme.BackgroundImage != "" {
 		if _, err := resolveBackgroundImage(req.Theme.BackgroundImage); err != nil {
-			Warnf("%s %s: bad request: %v", r.Method, r.URL.Path, err)
+			logger.Warnf("%s %s: bad request: %v", r.Method, r.URL.Path, err)
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -260,12 +262,12 @@ func (ts *TerminalServer) editThemeHandler(w http.ResponseWriter, r *http.Reques
 	ts.StateMu.Unlock()
 
 	if err := SaveThemeToConfig(ts.ConfigFile, req.Name, req.Theme); err != nil {
-		Errorf("edit-theme: failed to save config: %v", err)
+		logger.Errorf("edit-theme: failed to save config: %v", err)
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 
-	Debugf("saved theme %q", req.Name)
+	logger.Debugf("saved theme %q", req.Name)
 	resp := themeConfigResponse{
 		Theme:              req.Theme,
 		HasBackgroundImage: req.Theme.BackgroundImage != "",
@@ -288,7 +290,7 @@ func (ts *TerminalServer) editThemeHandler(w http.ResponseWriter, r *http.Reques
 // dialog to show.
 func (ts *TerminalServer) exportThemeHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
-		Warnf("%s %s: method not allowed: %s", r.Method, r.URL.Path, r.Method)
+		logger.Warnf("%s %s: method not allowed: %s", r.Method, r.URL.Path, r.Method)
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
@@ -303,17 +305,17 @@ func (ts *TerminalServer) exportThemeHandler(w http.ResponseWriter, r *http.Requ
 		ThemeMetadata
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		Warnf("%s %s: bad request: %v", r.Method, r.URL.Path, err)
+		logger.Warnf("%s %s: bad request: %v", r.Method, r.URL.Path, err)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	if req.Name == "" {
-		Warnf("%s %s: bad request: missing name", r.Method, r.URL.Path)
+		logger.Warnf("%s %s: bad request: missing name", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	if IsBuiltinThemeName(req.Name) {
-		Warnf("%s %s: bad request: built-in theme %q", r.Method, r.URL.Path, req.Name)
+		logger.Warnf("%s %s: bad request: built-in theme %q", r.Method, r.URL.Path, req.Name)
 		http.Error(w, fmt.Sprintf("%q is a built-in theme; only user-defined themes can be exported", req.Name), http.StatusBadRequest)
 		return
 	}
@@ -323,12 +325,12 @@ func (ts *TerminalServer) exportThemeHandler(w http.ResponseWriter, r *http.Requ
 	theme, ok := ts.Themes[req.Name]
 	ts.StateMu.RUnlock()
 	if source == ThemeSourceInstalled {
-		Warnf("%s %s: bad request: installed theme %q", r.Method, r.URL.Path, req.Name)
+		logger.Warnf("%s %s: bad request: installed theme %q", r.Method, r.URL.Path, req.Name)
 		http.Error(w, fmt.Sprintf("%q is an installed theme and can't be exported; copy it to make your own", req.Name), http.StatusBadRequest)
 		return
 	}
 	if !ok {
-		Warnf("%s %s: theme %q not found", r.Method, r.URL.Path, req.Name)
+		logger.Warnf("%s %s: theme %q not found", r.Method, r.URL.Path, req.Name)
 		http.Error(w, fmt.Sprintf("theme %q not found", req.Name), http.StatusNotFound)
 		return
 	}
@@ -343,7 +345,7 @@ func (ts *TerminalServer) exportThemeHandler(w http.ResponseWriter, r *http.Requ
 			// The package was written but its details weren't saved.
 			status = http.StatusInternalServerError
 		}
-		Warnf("%s %s: export failed: %v", r.Method, r.URL.Path, err)
+		logger.Warnf("%s %s: export failed: %v", r.Method, r.URL.Path, err)
 		http.Error(w, err.Error(), status)
 		return
 	}
@@ -355,7 +357,7 @@ func (ts *TerminalServer) exportThemeHandler(w http.ResponseWriter, r *http.Requ
 	}
 	ts.StateMu.Unlock()
 
-	Infof("exported theme %q to %s", req.Name, path)
+	logger.Infof("exported theme %q to %s", req.Name, path)
 	writeJSON(w, struct {
 		Path string `json:"path"`
 	}{path}, "export-theme")
@@ -368,7 +370,7 @@ func (ts *TerminalServer) exportThemeHandler(w http.ResponseWriter, r *http.Requ
 // built-in or installed name is 400.
 func (ts *TerminalServer) themePackageHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" {
-		Warnf("%s %s: method not allowed: %s", r.Method, r.URL.Path, r.Method)
+		logger.Warnf("%s %s: method not allowed: %s", r.Method, r.URL.Path, r.Method)
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
@@ -377,13 +379,13 @@ func (ts *TerminalServer) themePackageHandler(w http.ResponseWriter, r *http.Req
 	_, source, _ := ts.resolveTheme(name)
 	ts.StateMu.RUnlock()
 	if name == "" || source == ThemeSourceBuiltin || source == ThemeSourceInstalled {
-		Warnf("%s %s: bad request: missing, built-in, or installed name %q", r.Method, r.URL.Path, name)
+		logger.Warnf("%s %s: bad request: missing, built-in, or installed name %q", r.Method, r.URL.Path, name)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	details, err := ReadThemePackageDetails(ts.ConfigFile, name)
 	if err != nil {
-		Errorf("theme-package: %v", err)
+		logger.Errorf("theme-package: %v", err)
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}

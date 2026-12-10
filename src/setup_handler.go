@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"html/template"
 	"net/http"
+
+	"github.com/cmmorrow/b3tty/src/logger"
 )
 
 //go:embed templates/setup.tmpl
@@ -24,7 +26,7 @@ func (ts *TerminalServer) renderSetupPage(w http.ResponseWriter) {
 	w.Header().Set("Content-Security-Policy", csp.String())
 
 	if err := setupTemplate.Execute(w, nil); err != nil {
-		Errorf("setup response error: %v", err)
+		logger.Errorf("setup response error: %v", err)
 	}
 }
 
@@ -42,7 +44,7 @@ func (ts *TerminalServer) saveConfigHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if r.Method != "POST" {
-		Warnf("%s %s: method not allowed: %s", r.Method, r.URL.Path, r.Method)
+		logger.Warnf("%s %s: method not allowed: %s", r.Method, r.URL.Path, r.Method)
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
@@ -55,7 +57,7 @@ func (ts *TerminalServer) saveConfigHandler(w http.ResponseWriter, r *http.Reque
 		Theme string `json:"theme"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		Warnf("%s %s: bad request: %v", r.Method, r.URL.Path, err)
+		logger.Warnf("%s %s: bad request: %v", r.Method, r.URL.Path, err)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -72,9 +74,9 @@ func (ts *TerminalServer) saveConfigHandler(w http.ResponseWriter, r *http.Reque
 		themeName, selected = req.Theme, defaultLightTheme
 	}
 
-	Debug("writing config file....")
+	logger.Debug("writing config file....")
 	if err := saveDefaultThemeConfig(ts.ConfigFile, themeName); err != nil {
-		Errorf("failed to write config: %v", err)
+		logger.Errorf("failed to write config: %v", err)
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
@@ -88,9 +90,9 @@ func (ts *TerminalServer) saveConfigHandler(w http.ResponseWriter, r *http.Reque
 	}
 	ts.StateMu.Unlock()
 	if themeName != "" {
-		Infof("created config with the %s theme", themeName)
+		logger.Infof("created config with the %s theme", themeName)
 	} else {
-		Info("created config with no theme")
+		logger.Info("created config with no theme")
 	}
 
 	ts.StateMu.Lock()

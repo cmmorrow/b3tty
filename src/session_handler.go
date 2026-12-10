@@ -9,6 +9,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/cmmorrow/b3tty/src/logger"
 )
 
 // MAX_NICKNAME_LENGTH caps a session nickname, in characters.
@@ -128,7 +130,7 @@ func (ts *TerminalServer) sessionsHandler(w http.ResponseWriter, r *http.Request
 			}
 			ts.createSession(w, r)
 		default:
-			Warnf("%s %s: method not allowed", r.Method, r.URL.Path)
+			logger.Warnf("%s %s: method not allowed", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		}
 		return
@@ -137,7 +139,7 @@ func (ts *TerminalServer) sessionsHandler(w http.ResponseWriter, r *http.Request
 	switch r.Method {
 	case http.MethodGet, http.MethodPatch, http.MethodDelete:
 	default:
-		Warnf("%s %s: method not allowed", r.Method, r.URL.Path)
+		logger.Warnf("%s %s: method not allowed", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
@@ -171,7 +173,7 @@ func (ts *TerminalServer) sessionsHandler(w http.ResponseWriter, r *http.Request
 					http.Error(w, err.Error(), http.StatusNotFound)
 					return
 				}
-				Errorf("kill session %s: %v", id, err)
+				logger.Errorf("kill session %s: %v", id, err)
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
@@ -183,11 +185,11 @@ func (ts *TerminalServer) sessionsHandler(w http.ResponseWriter, r *http.Request
 				http.Error(w, err.Error(), http.StatusNotFound)
 				return
 			}
-			Errorf("kill session %s: %v", id, err)
+			logger.Errorf("kill session %s: %v", id, err)
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		Debugf("session %s: kill requested", id)
+		logger.Debugf("session %s: kill requested", id)
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -198,7 +200,7 @@ func (ts *TerminalServer) createSession(w http.ResponseWriter, r *http.Request) 
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		Warnf("%s %s: bad request: %v", r.Method, r.URL.Path, err)
+		logger.Warnf("%s %s: bad request: %v", r.Method, r.URL.Path, err)
 		http.Error(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -252,12 +254,12 @@ func (ts *TerminalServer) createSession(w http.ResponseWriter, r *http.Request) 
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		Errorf("create session: %v", err)
+		logger.Errorf("create session: %v", err)
 		http.Error(w, "could not start the session: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	token, _ := ts.Sessions.SessionToken(info.ID)
-	Debugf("session %s: created %s session %q", info.ID, info.Mode, info.Nickname)
+	logger.Debugf("session %s: created %s session %q", info.ID, info.Mode, info.Nickname)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	writeJSON(w, createSessionResponse{SessionJSON: newSessionJSON(info), Token: token}, "sessions")
@@ -269,7 +271,7 @@ func (ts *TerminalServer) renameSession(w http.ResponseWriter, r *http.Request, 
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		Warnf("%s %s: bad request: %v", r.Method, r.URL.Path, err)
+		logger.Warnf("%s %s: bad request: %v", r.Method, r.URL.Path, err)
 		http.Error(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -288,7 +290,7 @@ func (ts *TerminalServer) renameSession(w http.ResponseWriter, r *http.Request, 
 		case errors.Is(err, ErrSessionNotFound):
 			http.Error(w, err.Error(), http.StatusNotFound)
 		default:
-			Errorf("rename session %s: %v", id, err)
+			logger.Errorf("rename session %s: %v", id, err)
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 		}
 		return

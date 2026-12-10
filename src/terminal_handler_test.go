@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cmmorrow/b3tty/src/logger"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -306,8 +307,8 @@ func TestTerminalHandler(t *testing.T) {
 // inspection.
 func TestLogFirstSessionTiming(t *testing.T) {
 	t.Run("logs elapsed time since StartTime when debug mode is on", func(t *testing.T) {
-		SetDebug(true)
-		defer SetDebug(false)
+		logger.SetDebug(true)
+		defer logger.SetDebug(false)
 
 		ts := newTestTerminalServer()
 		ts.StartTime = time.Now().Add(-250 * time.Millisecond)
@@ -327,8 +328,8 @@ func TestLogFirstSessionTiming(t *testing.T) {
 	})
 
 	t.Run("logs only once even when called multiple times", func(t *testing.T) {
-		SetDebug(true)
-		defer SetDebug(false)
+		logger.SetDebug(true)
+		defer logger.SetDebug(false)
 
 		ts := newTestTerminalServer()
 		ts.StartTime = time.Now()

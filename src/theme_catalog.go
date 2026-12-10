@@ -3,6 +3,8 @@ package src
 import (
 	"slices"
 	"sort"
+
+	"github.com/cmmorrow/b3tty/src/logger"
 )
 
 // ThemeSource says where a theme's definition comes from. Built-in themes are
@@ -183,18 +185,18 @@ func LoadThemeState(cfg Config, keys ConfigKeys, installed map[string]InstalledT
 
 	for name, t := range installed {
 		if IsBuiltinThemeName(name) {
-			Warnf("installed theme %q is hidden: a built-in theme has the same name. Uninstall it with 'b3tty theme delete'.", name)
+			logger.Warnf("installed theme %q is hidden: a built-in theme has the same name. Uninstall it with 'b3tty theme delete'.", name)
 			continue
 		}
 		state.Installed[name] = t
 	}
 	for name, t := range cfg.Themes {
 		if IsBuiltinThemeName(name) {
-			Warnf("themes.%s is ignored: %q is a built-in theme, which can't be redefined. Delete the entry, or rename it to keep it as your own theme.", name, name)
+			logger.Warnf("themes.%s is ignored: %q is a built-in theme, which can't be redefined. Delete the entry, or rename it to keep it as your own theme.", name, name)
 			continue
 		}
 		if _, ok := state.Installed[name]; ok {
-			Warnf("themes.%s is ignored: an installed theme is named %q. Rename your theme to keep it.", name, name)
+			logger.Warnf("themes.%s is ignored: an installed theme is named %q. Rename your theme to keep it.", name, name)
 			continue
 		}
 		state.Themes[name] = t
@@ -208,7 +210,7 @@ func LoadThemeState(cfg Config, keys ConfigKeys, installed map[string]InstalledT
 	if keys.Has("available-themes") {
 		for _, name := range cfg.AvailableThemes {
 			if _, ok := resolve(name); !ok {
-				Warnf("available-themes: skipping %q, which is not a built-in, installed, or user theme", name)
+				logger.Warnf("available-themes: skipping %q, which is not a built-in, installed, or user theme", name)
 				continue
 			}
 			if !slices.Contains(state.AvailableThemes, name) {
@@ -238,7 +240,7 @@ func LoadThemeState(cfg Config, keys ConfigKeys, installed map[string]InstalledT
 		if i == 0 && cfg.DefaultTheme != "" {
 			next = "using default-theme"
 		}
-		Warnf("%s: %q is not a built-in, installed, or user theme; %s", c.key, c.name, next)
+		logger.Warnf("%s: %q is not a built-in, installed, or user theme; %s", c.key, c.name, next)
 	}
 	return state
 }
