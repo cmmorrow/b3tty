@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cmmorrow/b3tty/src/logger"
+	"github.com/cmmorrow/b3tty/src/profile"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -109,7 +110,7 @@ func readUntilContains(ch <-chan []byte, want string, timeout time.Duration) str
 // it reads, making output deterministic and dependency-free for assertions.
 func newCatTestServer() *TerminalServer {
 	ts := newTestTerminalServer()
-	ts.Profiles["default"] = Profile{Shell: "cat"}
+	ts.Profiles["default"] = profile.Profile{Shell: "cat"}
 	return ts
 }
 
@@ -222,7 +223,7 @@ func TestTerminalHandler(t *testing.T) {
 
 	t.Run("profile commands are written to the pty after connecting", func(t *testing.T) {
 		ts := newTestTerminalServer()
-		ts.Profiles["default"] = Profile{Shell: "cat", Commands: []string{"echo readymarker"}}
+		ts.Profiles["default"] = profile.Profile{Shell: "cat", Commands: []string{"echo readymarker"}}
 		wsURL := newWSTestServer(t, ts)
 		_, ch, _, err := dialAndRead(t, wsURL, nil)
 		require.NoError(t, err)
@@ -350,7 +351,7 @@ func TestLogFirstSessionTiming(t *testing.T) {
 
 func TestTerminalHandlerRealHost(t *testing.T) {
 	ts := newTestTerminalServer()
-	ts.Profiles["default"] = Profile{Shell: "/bin/sh"}
+	ts.Profiles["default"] = profile.Profile{Shell: "/bin/sh"}
 	ts.Client.DefaultSession = SESSION_MODE_PERSISTENT
 	ts.Sessions = newTestManager(t, realHostSpawner(t))
 	wsURL := newWSTestServer(t, ts)

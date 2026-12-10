@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cmmorrow/b3tty/src/profile"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -62,7 +63,7 @@ func persistentInProcessHost(t *testing.T, dir, id, nickname string) *SpawnedHos
 	t.Helper()
 	host, err := spawnInProcessHost(SessionHostSpec{
 		ID: id, Mode: SessionPersistent, Nickname: nickname, ProfileName: "default",
-		Profile: Profile{Shell: "cat"}, Cols: 100, Rows: 30, Socket: filepath.Join(dir, id+".sock"),
+		Profile: profile.Profile{Shell: "cat"}, Cols: 100, Rows: 30, Socket: filepath.Join(dir, id+".sock"),
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -326,7 +327,7 @@ func TestKillRegistrySessionRealHost(t *testing.T) {
 	for _, nick := range []string{"answers", "stopped"} {
 		info, _, err := m.Create(NewSessionOptions{
 			Mode: SessionPersistent, Nickname: nick, ProfileName: "default",
-			Profile: Profile{Shell: "/bin/sh"}, Cols: 80, Rows: 24,
+			Profile: profile.Profile{Shell: "/bin/sh"}, Cols: 80, Rows: 24,
 		})
 		require.NoError(t, err)
 		t.Cleanup(func() {

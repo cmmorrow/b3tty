@@ -6,6 +6,7 @@ import (
 	"sort"
 
 	"github.com/cmmorrow/b3tty/src/logger"
+	"github.com/cmmorrow/b3tty/src/profile"
 )
 
 // profileConfigHandler returns the stored config fields for a named profile.
@@ -52,7 +53,7 @@ func (ts *TerminalServer) editProfileHandler(w http.ResponseWriter, r *http.Requ
 	r.Body = http.MaxBytesReader(w, r.Body, MAX_REQUEST_BODY_SIZE)
 	var req struct {
 		Name    string  `json:"name"`
-		Profile Profile `json:"profile"`
+		Profile profile.Profile `json:"profile"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		logger.Warnf("%s %s: bad request: %v", r.Method, r.URL.Path, err)
@@ -78,7 +79,7 @@ func (ts *TerminalServer) editProfileHandler(w http.ResponseWriter, r *http.Requ
 		shell = DEFAULT_SHELL
 	}
 
-	p := NewProfile(shell, req.Profile.WorkingDirectory, req.Profile.Root, req.Profile.Title, filtered)
+	p := profile.New(shell, req.Profile.WorkingDirectory, req.Profile.Root, req.Profile.Title, filtered)
 
 	ts.StateMu.Lock()
 	ts.Profiles[req.Name] = p
@@ -138,7 +139,7 @@ func (ts *TerminalServer) deleteProfileHandler(w http.ResponseWriter, r *http.Re
 }
 
 // nonDefaultProfileNames returns a sorted slice of all profile names except "default".
-func nonDefaultProfileNames(profiles map[string]Profile) []string {
+func nonDefaultProfileNames(profiles map[string]profile.Profile) []string {
 	names := make([]string, 0, len(profiles))
 	for name := range profiles {
 		if name != DEFAULT_PROFILE_NAME {

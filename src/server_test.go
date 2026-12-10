@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cmmorrow/b3tty/src/profile"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -81,7 +82,7 @@ func newTestTerminalServer() *TerminalServer {
 		Client: client,
 		Theme:  Theme{},
 		Server: server,
-		Profiles: map[string]Profile{
+		Profiles: map[string]profile.Profile{
 			"default": {Title: "b3tty", Shell: "/bin/bash"},
 			"work":    {Title: "Work Terminal", Shell: "/bin/zsh"},
 		},
@@ -238,7 +239,7 @@ func TestParseSizeParams(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestLogProfileURLs(t *testing.T) {
-	profiles := map[string]Profile{
+	profiles := map[string]profile.Profile{
 		DEFAULT_PROFILE_NAME: {Shell: "/bin/bash", WorkingDirectory: "/home/user"},
 		"work":               {Shell: "/bin/zsh", WorkingDirectory: "/home/user/work"},
 		"dev":                {Shell: "/bin/fish", WorkingDirectory: "/home/user/dev"},
@@ -303,49 +304,49 @@ func TestResolveProfileName(t *testing.T) {
 	tests := []struct {
 		name     string
 		query    url.Values
-		profiles map[string]Profile
+		profiles map[string]profile.Profile
 		expected string
 	}{
 		{
 			name:     "profile param present returns its value",
 			query:    queryWith("profile", "work"),
-			profiles: map[string]Profile{"work": {}},
+			profiles: map[string]profile.Profile{"work": {}},
 			expected: "work",
 		},
 		{
 			name:     "absent profile param returns default",
 			query:    url.Values{},
-			profiles: map[string]Profile{},
+			profiles: map[string]profile.Profile{},
 			expected: "default",
 		},
 		{
 			name:     "absent profile param returns default despite StartupProfile",
 			query:    url.Values{},
-			profiles: map[string]Profile{"work": {}},
+			profiles: map[string]profile.Profile{"work": {}},
 			expected: "default",
 		},
 		{
 			name:     "empty profile param returns default",
 			query:    queryWith("profile", ""),
-			profiles: map[string]Profile{},
+			profiles: map[string]profile.Profile{},
 			expected: "default",
 		},
 		{
 			name:     "unknown profile returns default",
 			query:    queryWith("profile", " dev "),
-			profiles: map[string]Profile{},
+			profiles: map[string]profile.Profile{},
 			expected: "default",
 		},
 		{
 			name:     "profile param with other params present",
 			query:    queryWith("token", "abc", "profile", "staging"),
-			profiles: map[string]Profile{"staging": {}},
+			profiles: map[string]profile.Profile{"staging": {}},
 			expected: "staging",
 		},
 		{
 			name:     "profile name with hyphens",
 			query:    queryWith("profile", "my-profile"),
-			profiles: map[string]Profile{"my-profile": {}},
+			profiles: map[string]profile.Profile{"my-profile": {}},
 			expected: "my-profile",
 		},
 	}
@@ -1003,7 +1004,7 @@ func TestDisplayTermHandler(t *testing.T) {
 		// POST /edit-profile) could break out of <title> and inject arbitrary
 		// HTML. html/template must escape it instead.
 		ts := newTestTerminalServer()
-		ts.Profiles["default"] = Profile{Title: `</title><script>alert(1)</script>`, Shell: "/bin/bash"}
+		ts.Profiles["default"] = profile.Profile{Title: `</title><script>alert(1)</script>`, Shell: "/bin/bash"}
 		req := httptest.NewRequest(http.MethodGet, "/?token=test-token-1234", nil)
 		w := httptest.NewRecorder()
 		ts.displayTermHandler(w, req)
@@ -1015,7 +1016,7 @@ func TestDisplayTermHandler(t *testing.T) {
 	t.Run("HTML in profile name is escaped, not injected raw", func(t *testing.T) {
 		ts := newTestTerminalServer()
 		malicious := `"><img src=x onerror=alert(1)>`
-		ts.Profiles[malicious] = Profile{Title: "b3tty", Shell: "/bin/bash"}
+		ts.Profiles[malicious] = profile.Profile{Title: "b3tty", Shell: "/bin/bash"}
 		req := httptest.NewRequest(http.MethodGet, "/?token=test-token-1234&profile="+url.QueryEscape(malicious), nil)
 		w := httptest.NewRecorder()
 		ts.displayTermHandler(w, req)

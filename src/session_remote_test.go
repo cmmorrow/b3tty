@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cmmorrow/b3tty/src/profile"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -213,7 +214,7 @@ func TestRemoteSessionHostDies(t *testing.T) {
 	host, err := realHostSpawner(t)(SessionHostSpec{
 		ID:      "dead0001",
 		Mode:    SessionPersistent,
-		Profile: Profile{Shell: "cat"},
+		Profile: profile.Profile{Shell: "cat"},
 		Cols:    80,
 		Rows:    24,
 		Socket:  filepath.Join(shortTempDir(t), "dead0001.sock"),

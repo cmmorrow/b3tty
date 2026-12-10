@@ -12,6 +12,8 @@ import (
 	"runtime/debug"
 	"syscall"
 	"time"
+
+	"github.com/cmmorrow/b3tty/src/profile"
 )
 
 // SESSION_HOST_MEMORY_LIMIT is the soft memory limit (GOMEMLIMIT) a host
@@ -42,7 +44,7 @@ type SessionHostSpec struct {
 	Mode        SessionMode `json:"mode"`
 	Nickname    string      `json:"nickname"`
 	ProfileName string      `json:"profile_name"`
-	Profile     Profile     `json:"profile"`
+	Profile     profile.Profile     `json:"profile"`
 	// Env is the shell's environment; nil means the host's own, which it
 	// inherits from the server.
 	Env    []string `json:"env,omitempty"`

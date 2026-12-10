@@ -11,6 +11,7 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/cmmorrow/b3tty/src/profile"
 	"gopkg.in/yaml.v3"
 )
 
@@ -39,8 +40,8 @@ var configFileMu sync.Mutex
 // file's terminal section exactly, the server section, whose ServerConfig type
 // composes TLS and SettingsServerConfig (src/models.go) via yaml:",inline",
 // since their combined field set already matches the config file's server
-// section exactly, the profiles section, which reuses Profile (src/models.go)
-// directly as the map value type (map[string]Profile) since its field set
+// section exactly, the profiles section, which reuses profile.Profile
+// directly as the map value type (map[string]profile.Profile) since its field set
 // already matches the config file's profile entry shape exactly — no
 // yaml:",inline" is needed here, unlike the server section, because Profile is
 // a plain named map value type rather than an anonymously embedded field, and
@@ -61,7 +62,7 @@ type Config struct {
 	DefaultTheme    string             `yaml:"default-theme"`
 	AvailableThemes []string           `yaml:"available-themes"`
 	Themes          map[string]Theme   `yaml:"themes"`
-	Profiles        map[string]Profile `yaml:"profiles"`
+	Profiles        map[string]profile.Profile `yaml:"profiles"`
 }
 
 // ServerConfig is the config file's server section.
@@ -456,7 +457,7 @@ func ReadThemeNames(path string) ([]string, error) {
 
 // SaveProfileToConfig reads the existing config file at configPath (creating it if
 // absent), upserts the named profile in the profiles section, and writes the file back.
-func SaveProfileToConfig(configPath string, name string, p Profile) error {
+func SaveProfileToConfig(configPath string, name string, p profile.Profile) error {
 	configFileMu.Lock()
 	defer configFileMu.Unlock()
 
@@ -474,7 +475,7 @@ func SaveProfileToConfig(configPath string, name string, p Profile) error {
 	// Stored as the Profile struct itself rather than a hand-built map:
 	// gopkg.in/yaml.v3 marshals a struct nested inside a map[string]any using
 	// its own yaml tags, so the hyphenated key names live in exactly one place
-	// (Profile in models.go) and a field added there cannot be silently
+	// (profile.Profile) and a field added there cannot be silently
 	// dropped here.
 	profilesSection[name] = p
 

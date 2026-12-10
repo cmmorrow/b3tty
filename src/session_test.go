@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cmmorrow/b3tty/src/profile"
 	"github.com/creack/pty"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -40,7 +41,7 @@ func startSession(t *testing.T, mode SessionMode, shell string) *localSession {
 	t.Helper()
 	s, err := newLocalSession(SessionOptions{
 		Mode:         mode,
-		Profile:      Profile{Shell: shell},
+		Profile:      profile.Profile{Shell: shell},
 		Cols:         80,
 		Rows:         24,
 		CommandSleep: func(time.Duration) {},
@@ -201,7 +202,7 @@ func TestLocalSession(t *testing.T) {
 	t.Run("runs the profile's startup commands", func(t *testing.T) {
 		s, err := newLocalSession(SessionOptions{
 			Mode:         SessionQuick,
-			Profile:      Profile{Shell: "cat", Commands: []string{"echo startmarker"}},
+			Profile:      profile.Profile{Shell: "cat", Commands: []string{"echo startmarker"}},
 			Cols:         80,
 			Rows:         24,
 			CommandSleep: func(time.Duration) {},

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cmmorrow/b3tty/src/profile"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -175,7 +176,7 @@ func startTestHost(t *testing.T, mode SessionMode, shell string) *testHost {
 	sess, err := newLocalSession(SessionOptions{
 		ID:           "0badcafe",
 		Mode:         mode,
-		Profile:      Profile{Shell: shell},
+		Profile:      profile.Profile{Shell: shell},
 		Cols:         80,
 		Rows:         24,
 		CommandSleep: func(time.Duration) {},
@@ -431,7 +432,7 @@ func TestSessionHost(t *testing.T) {
 		require.NoError(t, err)
 		old := time.Now().Add(-48 * time.Hour)
 		require.NoError(t, os.Chtimes(socket, old, old))
-		sess, err := newLocalSession(SessionOptions{Mode: SessionPersistent, Profile: Profile{Shell: "cat"}, Cols: 80, Rows: 24})
+		sess, err := newLocalSession(SessionOptions{Mode: SessionPersistent, Profile: profile.Profile{Shell: "cat"}, Cols: 80, Rows: 24})
 		require.NoError(t, err)
 		done := make(chan error, 1)
 		go func() {
@@ -555,7 +556,7 @@ func spawnTestHostProcess(t *testing.T, id, shell string) *SpawnedHost {
 		Mode:        SessionPersistent,
 		Nickname:    "integration",
 		ProfileName: "default",
-		Profile:     Profile{Shell: shell},
+		Profile:     profile.Profile{Shell: shell},
 		Cols:        80,
 		Rows:        24,
 		Socket:      filepath.Join(shortTempDir(t), id+".sock"),

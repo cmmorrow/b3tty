@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cmmorrow/b3tty/src/profile"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -108,7 +109,7 @@ func newTestManager(t *testing.T, spawn func(SessionHostSpec) (*SpawnedHost, err
 }
 
 func catSession(mode SessionMode, nickname string) NewSessionOptions {
-	return NewSessionOptions{Mode: mode, Nickname: nickname, ProfileName: "default", Profile: Profile{Shell: "cat"}, Cols: 80, Rows: 24}
+	return NewSessionOptions{Mode: mode, Nickname: nickname, ProfileName: "default", Profile: profile.Profile{Shell: "cat"}, Cols: 80, Rows: 24}
 }
 
 // processGone reports whether pid no longer exists (it has exited and been
@@ -209,7 +210,7 @@ func TestSessionManager(t *testing.T) {
 
 	t.Run("a session is removed when its shell exits", func(t *testing.T) {
 		m := newTestManager(t, spawnInProcessHost)
-		info, sess, err := m.Create(NewSessionOptions{Mode: SessionQuick, Profile: Profile{Shell: "/bin/sh"}, Cols: 80, Rows: 24})
+		info, sess, err := m.Create(NewSessionOptions{Mode: SessionQuick, Profile: profile.Profile{Shell: "/bin/sh"}, Cols: 80, Rows: 24})
 		require.NoError(t, err)
 		_, err = m.Attach(info.ID, "tab", &collector{}, nil)
 		require.NoError(t, err)

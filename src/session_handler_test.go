@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cmmorrow/b3tty/src/auth"
+	"github.com/cmmorrow/b3tty/src/profile"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -262,7 +263,7 @@ func TestSessionsAPI(t *testing.T) {
 
 	t.Run("POST takes a size and a profile", func(t *testing.T) {
 		s := newSessionTestServer(t)
-		s.ts.Profiles["other"] = Profile{Shell: "cat"}
+		s.ts.Profiles["other"] = profile.Profile{Shell: "cat"}
 		status, resp := s.do(t, http.MethodPost, "/sessions", `{"profile":"other","cols":100,"rows":30}`, nil)
 		require.Equal(t, http.StatusCreated, status, resp)
 		var c createdSessionJSON

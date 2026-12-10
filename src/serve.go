@@ -15,6 +15,7 @@ import (
 
 	"github.com/cmmorrow/b3tty/src/auth"
 	"github.com/cmmorrow/b3tty/src/logger"
+	"github.com/cmmorrow/b3tty/src/profile"
 	"github.com/gorilla/websocket"
 )
 
@@ -38,7 +39,7 @@ type TerminalServer struct {
 	Client   *TerminalClient
 	Theme    Theme
 	Server   *Server
-	Profiles map[string]Profile
+	Profiles map[string]profile.Profile
 	Themes   map[string]Theme
 	// InstalledThemes holds the themes installed in Plugins, keyed by name.
 	InstalledThemes map[string]InstalledTheme
@@ -150,7 +151,7 @@ func GetCSPHeaders() CSPHeaders {
 // URL, shell, and working directory. Each profile's URL is built fresh via
 // srv.buildUIUrl so it always carries exactly that profile's query parameter,
 // regardless of what ts.StartupProfile was at server startup.
-func logProfileURLs(srv *Server, profiles map[string]Profile, token string) {
+func logProfileURLs(srv *Server, profiles map[string]profile.Profile, token string) {
 	logger.Info("Configured profiles:")
 
 	// Collect and sort non-default profile names for consistent output.

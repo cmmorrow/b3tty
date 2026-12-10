@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cmmorrow/b3tty/src/auth"
+	"github.com/cmmorrow/b3tty/src/profile"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -136,7 +137,7 @@ func TestSessionManagerRegistry(t *testing.T) {
 		dir := shortTempDir(t)
 		m := newRegistryManager(t, dir, SessionManagerOptions{})
 		info, sess, err := m.Create(NewSessionOptions{
-			Mode: SessionPersistent, Nickname: "builder", Profile: Profile{Shell: "/bin/sh"}, Cols: 80, Rows: 24,
+			Mode: SessionPersistent, Nickname: "builder", Profile: profile.Profile{Shell: "/bin/sh"}, Cols: 80, Rows: 24,
 		})
 		require.NoError(t, err)
 		require.True(t, recordExists(dir, info.ID))
@@ -289,7 +290,7 @@ func TestScanRegistry(t *testing.T) {
 	t.Run("kills a quick session left over from the previous server", func(t *testing.T) {
 		dir := shortTempDir(t)
 		host, err := spawnInProcessHost(SessionHostSpec{
-			ID: "0a1b2c3d", Mode: SessionQuick, Profile: Profile{Shell: "cat"}, Cols: 80, Rows: 24,
+			ID: "0a1b2c3d", Mode: SessionQuick, Profile: profile.Profile{Shell: "cat"}, Cols: 80, Rows: 24,
 			Socket: filepath.Join(dir, "0a1b2c3d.sock"),
 		})
 		require.NoError(t, err)
@@ -530,7 +531,7 @@ func TestScanRegistryRealHost(t *testing.T) {
 	m1 := newRegistryManager(t, dir, SessionManagerOptions{Spawn: realHostSpawner(t)})
 	info, sess, err := m1.Create(NewSessionOptions{
 		Mode: SessionPersistent, Nickname: "survivor", ProfileName: "default",
-		Profile: Profile{Shell: "/bin/sh"}, Cols: 80, Rows: 24,
+		Profile: profile.Profile{Shell: "/bin/sh"}, Cols: 80, Rows: 24,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {

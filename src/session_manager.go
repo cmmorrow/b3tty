@@ -10,6 +10,7 @@ import (
 
 	"github.com/cmmorrow/b3tty/src/auth"
 	"github.com/cmmorrow/b3tty/src/logger"
+	"github.com/cmmorrow/b3tty/src/profile"
 )
 
 // SESSION_SHUTDOWN_WAIT bounds how long Shutdown waits for the sessions it
@@ -117,7 +118,7 @@ type NewSessionOptions struct {
 	Mode        SessionMode
 	Nickname    string
 	ProfileName string
-	Profile     Profile
+	Profile     profile.Profile
 	Cols, Rows  uint16
 }
 

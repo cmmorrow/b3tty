@@ -20,6 +20,7 @@ import (
 
 	"github.com/cmmorrow/b3tty/src/auth"
 	"github.com/cmmorrow/b3tty/src/logger"
+	"github.com/cmmorrow/b3tty/src/profile"
 )
 
 //go:embed templates/terminal.tmpl
@@ -71,7 +72,7 @@ func parseSizeParams(q url.Values) (uint16, uint16) {
 // and corresponding to a known profile, or fallback otherwise. fallback should be
 // set to ts.StartupProfile so that --profile selections persist across page loads
 // that carry no explicit ?profile= query parameter.
-func resolveProfileName(q url.Values, profiles map[string]Profile) string {
+func resolveProfileName(q url.Values, profiles map[string]profile.Profile) string {
 	if p := q.Get("profile"); p != "" {
 		if _, ok := profiles[p]; ok {
 			return p

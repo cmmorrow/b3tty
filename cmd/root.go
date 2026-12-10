@@ -6,6 +6,7 @@ import (
 
 	"github.com/cmmorrow/b3tty/src"
 	"github.com/cmmorrow/b3tty/src/logger"
+	"github.com/cmmorrow/b3tty/src/profile"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
@@ -21,7 +22,7 @@ var startTime = time.Now()
 
 var cfgFile string
 var cmdLog = logger.NewCommandLogger()
-var profiles map[string]src.Profile
+var profiles map[string]profile.Profile
 var configFileFound bool
 var activeThemeName string
 var themes = make(map[string]src.Theme)
@@ -104,8 +105,8 @@ func initConfig() {
 	if isSessionHostInvocation() {
 		return
 	}
-	profiles = make(map[string]src.Profile)
-	profiles[src.DEFAULT_PROFILE_NAME] = src.NewProfile(src.DEFAULT_SHELL, src.DEFAULT_WORKING_DIRECTORY, src.DEFAULT_ROOT, src.DEFAULT_TITLE, []string{})
+	profiles = make(map[string]profile.Profile)
+	profiles[src.DEFAULT_PROFILE_NAME] = profile.New(src.DEFAULT_SHELL, src.DEFAULT_WORKING_DIRECTORY, src.DEFAULT_ROOT, src.DEFAULT_TITLE, []string{})
 
 	viper.SetConfigName("conf")
 	viper.SetConfigType("yaml")
@@ -260,7 +261,7 @@ func loadThemes(verify bool) {
 // applyProfileDefaults fills in a default for every profile field the config
 // file left empty, replacing the per-field SetDefault calls that the old
 // viper.Sub-based profile loading used.
-func applyProfileDefaults(p src.Profile) src.Profile {
+func applyProfileDefaults(p profile.Profile) profile.Profile {
 	if p.Shell == "" {
 		p.Shell = src.DEFAULT_SHELL
 	}

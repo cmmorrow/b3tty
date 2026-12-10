@@ -14,6 +14,7 @@ import (
 	"unsafe"
 
 	"github.com/cmmorrow/b3tty/src/logger"
+	"github.com/cmmorrow/b3tty/src/profile"
 	"github.com/creack/pty"
 )
 
@@ -59,7 +60,7 @@ type SessionOptions struct {
 	// ID is the session's id; empty means a new random one.
 	ID      string
 	Mode    SessionMode
-	Profile Profile
+	Profile profile.Profile
 	// Env is the shell's environment; nil means this process's own.
 	Env        []string
 	Cols, Rows uint16
