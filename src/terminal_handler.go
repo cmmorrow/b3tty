@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cmmorrow/b3tty/src/auth"
 	"github.com/cmmorrow/b3tty/src/logger"
 	"github.com/gorilla/websocket"
 )
@@ -364,7 +365,7 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 		attached.RunToken = ts.Token
 	}
 	// No-auth mode has no run token to replace.
-	byRunToken := ts.Token != "" && validateToken(query.Get("token"), ts.Token)
+	byRunToken := ts.Token != "" && auth.ValidToken(query.Get("token"), ts.Token)
 	if created || (persistent && byRunToken) {
 		attached.SessionToken, _ = ts.Sessions.SessionToken(info.ID)
 	}

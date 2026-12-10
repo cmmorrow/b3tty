@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cmmorrow/b3tty/src/auth"
 	"github.com/cmmorrow/b3tty/src/logger"
 	"github.com/gorilla/websocket"
 )
@@ -277,7 +278,7 @@ func Serve(ts *TerminalServer, shouldOpenBrowser bool, useTLS bool) {
 	logger.Debugf("no-auth mode: %v", ts.Server.NoAuth)
 	if !ts.Server.NoAuth {
 		var err error
-		ts.Token, err = generateToken(TOKEN_LENGTH)
+		ts.Token, err = auth.GenerateToken(auth.TOKEN_LENGTH)
 		if err != nil {
 			logger.Fatalf("error generating token: %v", err)
 		}

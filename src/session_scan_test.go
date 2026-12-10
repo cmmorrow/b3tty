@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cmmorrow/b3tty/src/auth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -183,7 +184,7 @@ func TestSessionManagerRegistry(t *testing.T) {
 
 		rec, err := readSessionRecord(sessionRecordPath(dir, p.ID))
 		require.NoError(t, err)
-		require.Len(t, rec.Token, TOKEN_LENGTH)
+		require.Len(t, rec.Token, auth.TOKEN_LENGTH)
 		token, ok := m.SessionToken(p.ID)
 		require.True(t, ok)
 		assert.Equal(t, rec.Token, token)

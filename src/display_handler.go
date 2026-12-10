@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cmmorrow/b3tty/src/auth"
 	"github.com/cmmorrow/b3tty/src/logger"
 )
 
@@ -104,7 +105,7 @@ func (ts *TerminalServer) requireToken(next http.HandlerFunc) http.HandlerFunc {
 		if !isBearer {
 			token = ""
 		}
-		if !validateToken(token, ts.Token) {
+		if !auth.ValidToken(token, ts.Token) {
 			logger.Warnf("%s %s: forbidden: invalid or missing token", r.Method, r.URL.Path)
 			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 			return
@@ -170,7 +171,7 @@ func (ts *TerminalServer) displayTermHandler(w http.ResponseWriter, r *http.Requ
 	// named in ?session= (the URL a persistent tab keeps across restarts).
 	if !ts.pageTokenValid(r) {
 		// Only apply backoff when auth is enabled (token is non-empty). In no-auth
-		// mode ts.token is always "" and validateToken always passes, so this branch
+		// mode ts.token is always "" and auth.ValidToken always passes, so this branch
 		// is only reachable in auth mode — but the guard makes the intent explicit.
 		if ts.Token != "" {
 			logger.Debug("requesting mutex lock")
@@ -240,7 +241,7 @@ func (ts *TerminalServer) displayTermHandler(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	nonce, err := generateToken(16)
+	nonce, err := auth.GenerateToken(16)
 	if err != nil {
 		logger.Errorf("nonce generation error: %v", err)
 		w.WriteHeader(http.StatusInternalServerError)
@@ -287,7 +288,7 @@ func (ts *TerminalServer) backgroundHandler(w http.ResponseWriter, r *http.Reque
 	// image URL names no session. Accepting any live session's token grants
 	// nothing new: that token already gets the run token on attach.
 	token := r.URL.Query().Get("token")
-	if !validateToken(token, ts.Token) && (ts.Sessions == nil || !ts.Sessions.AnyValidSessionToken(token)) {
+	if !auth.ValidToken(token, ts.Token) && (ts.Sessions == nil || !ts.Sessions.AnyValidSessionToken(token)) {
 		rejectBackground(w, r, http.StatusForbidden, "invalid or missing token")
 		return
 	}

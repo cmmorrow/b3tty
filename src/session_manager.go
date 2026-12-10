@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cmmorrow/b3tty/src/auth"
 	"github.com/cmmorrow/b3tty/src/logger"
 )
 
@@ -215,7 +216,7 @@ func (m *SessionManager) Create(o NewSessionOptions) (SessionInfo, Session, erro
 	}
 
 	if o.Mode == SessionPersistent {
-		if ms.token, err = generateToken(TOKEN_LENGTH); err != nil {
+		if ms.token, err = auth.GenerateToken(auth.TOKEN_LENGTH); err != nil {
 			return abandon(fmt.Errorf("session token: %w", err))
 		}
 	}
@@ -447,7 +448,7 @@ func (m *SessionManager) SessionToken(id string) (string, bool) {
 // token is never valid.
 func (m *SessionManager) ValidSessionToken(id, token string) bool {
 	want, ok := m.SessionToken(id)
-	return ok && token != "" && validateToken(token, want)
+	return ok && token != "" && auth.ValidToken(token, want)
 }
 
 // AnyValidSessionToken reports whether token is some live persistent
@@ -466,7 +467,7 @@ func (m *SessionManager) AnyValidSessionToken(token string) bool {
 	m.mu.Unlock()
 	found := false
 	for _, want := range tokens {
-		if validateToken(token, want) {
+		if auth.ValidToken(token, want) {
 			found = true
 		}
 	}

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cmmorrow/b3tty/src/auth"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -247,7 +248,7 @@ func TestSessionsAPI(t *testing.T) {
 		assert.Equal(t, SessionDetached, c.State)
 		assert.False(t, c.Attached)
 		assert.Equal(t, uint16(80), c.Cols, "the configured size")
-		assert.Len(t, c.Token, TOKEN_LENGTH)
+		assert.Len(t, c.Token, auth.TOKEN_LENGTH)
 		want, _ := s.ts.Sessions.SessionToken(c.ID)
 		assert.Equal(t, want, c.Token)
 

@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/cmmorrow/b3tty/src/auth"
 	"github.com/cmmorrow/b3tty/src/logger"
 )
 
@@ -330,5 +331,5 @@ func (ts *TerminalServer) sessionTokenValid(name, token string) bool {
 func (ts *TerminalServer) pageTokenValid(r *http.Request) bool {
 	q := r.URL.Query()
 	token := q.Get("token")
-	return validateToken(token, ts.Token) || ts.sessionTokenValid(q.Get("session"), token)
+	return auth.ValidToken(token, ts.Token) || ts.sessionTokenValid(q.Get("session"), token)
 }

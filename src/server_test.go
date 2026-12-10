@@ -949,7 +949,7 @@ func TestDisplayTermHandler(t *testing.T) {
 
 	t.Run("no-auth mode: token mismatch skips backoff and counter", func(t *testing.T) {
 		ts := newTestTerminalServer()
-		ts.Token = "" // no-auth mode; validateToken always passes with empty server token
+		ts.Token = "" // no-auth mode; auth.ValidToken always passes with empty server token
 		req := httptest.NewRequest(http.MethodGet, "/", nil)
 		w := httptest.NewRecorder()
 		ts.displayTermHandler(w, req)

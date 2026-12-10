@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cmmorrow/b3tty/src/auth"
 	"github.com/cmmorrow/b3tty/src/logger"
 )
 
@@ -317,7 +318,7 @@ func (m *SessionManager) scanRecord(rec SessionRecord) scanOutcome {
 		if token == "" {
 			// Written without one somehow; give it one so part of the
 			// registry isn't unreachable by URL.
-			if token, err = generateToken(TOKEN_LENGTH); err != nil {
+			if token, err = auth.GenerateToken(auth.TOKEN_LENGTH); err != nil {
 				logger.Warnf("session %s: token: %v", rec.ID, err)
 			} else if err := writeSessionRecord(dir, newSessionRecord(info, token)); err != nil {
 				logger.Warnf("session %s: %v", rec.ID, err)
