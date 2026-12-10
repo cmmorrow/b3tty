@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -113,27 +112,6 @@ func TestValidateTerminalDimension(t *testing.T) {
 	assert.False(t, validateTerminalDimension(-1000))
 }
 
-func TestGenerateToken(t *testing.T) {
-	token, err := generateToken(10)
-	assert.NoError(t, err)
-	assert.Len(t, token, 10)
-
-	token2, err := generateToken(10)
-	assert.NoError(t, err)
-	assert.NotEqual(t, token, token2)
-
-	emptyToken, err := generateToken(0)
-	assert.NoError(t, err)
-	assert.Len(t, emptyToken, 0)
-
-	_, err = generateToken(-3)
-	assert.Error(t, errors.New("generate token: length is less than zero"))
-
-	longToken, err := generateToken(1000)
-	assert.NoError(t, err)
-	assert.Len(t, longToken, 1000)
-}
-
 // ---------------------------------------------------------------------------
 // mustUnmarshalTheme
 // ---------------------------------------------------------------------------
@@ -183,78 +161,6 @@ func TestMustUnmarshalTheme(t *testing.T) {
 	t.Run("empty input panics", func(t *testing.T) {
 		assert.Panics(t, func() { mustUnmarshalTheme([]byte{}) })
 	})
-}
-
-// ---------------------------------------------------------------------------
-// validateToken
-// ---------------------------------------------------------------------------
-
-func TestValidateToken(t *testing.T) {
-	tests := []struct {
-		name        string
-		queryToken  string
-		serverToken string
-		expected    bool
-	}{
-		{
-			name:        "matching tokens pass",
-			queryToken:  "abc123",
-			serverToken: "abc123",
-			expected:    true,
-		},
-		{
-			name:        "mismatched tokens are rejected",
-			queryToken:  "wrong",
-			serverToken: "abc123",
-			expected:    false,
-		},
-		{
-			name:        "no-auth mode: both empty strings match",
-			queryToken:  "",
-			serverToken: "",
-			expected:    true,
-		},
-		{
-			name:        "token present but server has no-auth empty token",
-			queryToken:  "sometoken",
-			serverToken: "",
-			expected:    false,
-		},
-		{
-			name:        "token absent but server expects a token",
-			queryToken:  "",
-			serverToken: "expected",
-			expected:    false,
-		},
-		{
-			name:        "case-sensitive: differing case is rejected",
-			queryToken:  "ABC123",
-			serverToken: "abc123",
-			expected:    false,
-		},
-		{
-			name:        "long token matches correctly",
-			queryToken:  strings.Repeat("x", 256),
-			serverToken: strings.Repeat("x", 256),
-			expected:    true,
-		},
-		{
-			name:        "token with special characters matches",
-			queryToken:  "t0k!@#$%",
-			serverToken: "t0k!@#$%",
-			expected:    true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			q := url.Values{}
-			if tt.queryToken != "" {
-				q.Set("token", tt.queryToken)
-			}
-			assert.Equal(t, tt.expected, validateToken(q.Get("token"), tt.serverToken))
-		})
-	}
 }
 
 // ---------------------------------------------------------------------------

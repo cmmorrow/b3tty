@@ -9,6 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cmmorrow/b3tty/src/logger"
+	"github.com/cmmorrow/b3tty/src/profile"
+	"github.com/cmmorrow/b3tty/src/session"
+	"github.com/cmmorrow/b3tty/src/session/sessiontest"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -108,7 +112,7 @@ func readUntilContains(ch <-chan []byte, want string, timeout time.Duration) str
 // it reads, making output deterministic and dependency-free for assertions.
 func newCatTestServer() *TerminalServer {
 	ts := newTestTerminalServer()
-	ts.Profiles["default"] = Profile{Shell: "cat"}
+	ts.Profiles["default"] = profile.Profile{Shell: "cat"}
 	return ts
 }
 
@@ -221,7 +225,7 @@ func TestTerminalHandler(t *testing.T) {
 
 	t.Run("profile commands are written to the pty after connecting", func(t *testing.T) {
 		ts := newTestTerminalServer()
-		ts.Profiles["default"] = Profile{Shell: "cat", Commands: []string{"echo readymarker"}}
+		ts.Profiles["default"] = profile.Profile{Shell: "cat", Commands: []string{"echo readymarker"}}
 		wsURL := newWSTestServer(t, ts)
 		_, ch, _, err := dialAndRead(t, wsURL, nil)
 		require.NoError(t, err)
@@ -306,8 +310,8 @@ func TestTerminalHandler(t *testing.T) {
 // inspection.
 func TestLogFirstSessionTiming(t *testing.T) {
 	t.Run("logs elapsed time since StartTime when debug mode is on", func(t *testing.T) {
-		SetDebug(true)
-		defer SetDebug(false)
+		logger.SetDebug(true)
+		defer logger.SetDebug(false)
 
 		ts := newTestTerminalServer()
 		ts.StartTime = time.Now().Add(-250 * time.Millisecond)
@@ -327,8 +331,8 @@ func TestLogFirstSessionTiming(t *testing.T) {
 	})
 
 	t.Run("logs only once even when called multiple times", func(t *testing.T) {
-		SetDebug(true)
-		defer SetDebug(false)
+		logger.SetDebug(true)
+		defer logger.SetDebug(false)
 
 		ts := newTestTerminalServer()
 		ts.StartTime = time.Now()
@@ -349,36 +353,36 @@ func TestLogFirstSessionTiming(t *testing.T) {
 
 func TestTerminalHandlerRealHost(t *testing.T) {
 	ts := newTestTerminalServer()
-	ts.Profiles["default"] = Profile{Shell: "/bin/sh"}
+	ts.Profiles["default"] = profile.Profile{Shell: "/bin/sh"}
 	ts.Client.DefaultSession = SESSION_MODE_PERSISTENT
-	ts.Sessions = newTestManager(t, realHostSpawner(t))
+	ts.Sessions = sessiontest.NewTestManager(t, sessiontest.RealHostSpawner(t))
 	wsURL := newWSTestServer(t, ts)
 	conn, ch, _, err := dialAndRead(t, wsURL, nil)
 	require.NoError(t, err)
 
 	require.NoError(t, conn.WriteMessage(websocket.TextMessage, []byte("echo e2e-$((40+2))\n")))
-	out := readUntilContains(ch, "e2e-42", hostWait)
+	out := readUntilContains(ch, "e2e-42", sessiontest.HostWait)
 	require.Contains(t, out, "e2e-42")
 
 	list := ts.Sessions.List()
 	require.Len(t, list, 1)
-	assert.Equal(t, SessionPersistent, list[0].Mode)
+	assert.Equal(t, session.ModePersistent, list[0].Mode)
 	assert.False(t, list[0].InProcess)
 	pid := list[0].PID
 	require.NotEqual(t, os.Getpid(), pid, "the shell runs in a host process")
-	assert.False(t, processGone(pid))
+	assert.False(t, sessiontest.ProcessGone(pid))
 
 	// Closing the tab only detaches; ending the session ends its host.
 	require.NoError(t, conn.Close())
 	require.Eventually(t, func() bool {
 		l := ts.Sessions.List()
-		return len(l) == 1 && l[0].State == SessionDetached
-	}, hostWait, 10*time.Millisecond, "closing the WebSocket detaches")
-	assert.False(t, processGone(pid))
+		return len(l) == 1 && l[0].State == session.StateDetached
+	}, sessiontest.HostWait, 10*time.Millisecond, "closing the WebSocket detaches")
+	assert.False(t, sessiontest.ProcessGone(pid))
 	require.NoError(t, ts.Sessions.Kill(list[0].ID))
-	require.Eventually(t, func() bool { return processGone(pid) }, hostWait, 10*time.Millisecond,
+	require.Eventually(t, func() bool { return sessiontest.ProcessGone(pid) }, sessiontest.HostWait, 10*time.Millisecond,
 		"ending the session ends the host process")
-	require.Eventually(t, func() bool { return len(ts.Sessions.List()) == 0 }, hostWait, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return len(ts.Sessions.List()) == 0 }, sessiontest.HostWait, 10*time.Millisecond)
 	_, err = os.Stat(list[0].Socket)
 	assert.ErrorIs(t, err, os.ErrNotExist, "the host removed its socket")
 }
@@ -396,20 +400,20 @@ func TestTerminalHandlerTakeover(t *testing.T) {
 			return true
 		}
 		return false
-	}, hostWait, 10*time.Millisecond)
+	}, sessiontest.HostWait, 10*time.Millisecond)
 
 	// Another client takes the session over: the first WebSocket closes,
 	// and the session keeps running.
-	var other collector
+	var other sessiontest.Collector
 	_, err = ts.Sessions.Attach(id, "other", &other, nil)
 	require.NoError(t, err)
-	readUntilContains(ch, "\x00never", hostWait) // returns once ch closes
+	readUntilContains(ch, "\x00never", sessiontest.HostWait) // returns once ch closes
 	_, ok := <-ch
 	assert.False(t, ok, "the displaced WebSocket is closed")
 	sess, _, found := ts.Sessions.Get(id)
 	require.True(t, found, "a taken-over session is not killed")
 	_, err = sess.Write([]byte("stillalive\n"))
 	require.NoError(t, err)
-	require.Eventually(t, func() bool { return strings.Contains(other.String(), "stillalive") }, hostWait, 5*time.Millisecond)
+	require.Eventually(t, func() bool { return strings.Contains(other.String(), "stillalive") }, sessiontest.HostWait, 5*time.Millisecond)
 	require.NoError(t, sess.Kill())
 }

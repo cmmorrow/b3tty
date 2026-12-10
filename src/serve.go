@@ -13,6 +13,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cmmorrow/b3tty/src/auth"
+	"github.com/cmmorrow/b3tty/src/logger"
+	"github.com/cmmorrow/b3tty/src/profile"
+	"github.com/cmmorrow/b3tty/src/session"
 	"github.com/gorilla/websocket"
 )
 
@@ -36,7 +40,7 @@ type TerminalServer struct {
 	Client   *TerminalClient
 	Theme    Theme
 	Server   *Server
-	Profiles map[string]Profile
+	Profiles map[string]profile.Profile
 	Themes   map[string]Theme
 	// InstalledThemes holds the themes installed in Plugins, keyed by name.
 	InstalledThemes map[string]InstalledTheme
@@ -63,7 +67,7 @@ type TerminalServer struct {
 	WSClientsMu    sync.Mutex
 	// Sessions holds the live terminal sessions. It has its own lock, so
 	// StateMu doesn't guard it; Serve creates it unless it is already set.
-	Sessions *SessionManager
+	Sessions *session.Manager
 	// StateMu guards every field above that is read or written by more than one
 	// HTTP handler after startup: Client, Theme, Profiles, Themes,
 	// InstalledThemes, AvailableThemes, DefaultTheme, ActiveTheme, and
@@ -148,8 +152,8 @@ func GetCSPHeaders() CSPHeaders {
 // URL, shell, and working directory. Each profile's URL is built fresh via
 // srv.buildUIUrl so it always carries exactly that profile's query parameter,
 // regardless of what ts.StartupProfile was at server startup.
-func logProfileURLs(srv *Server, profiles map[string]Profile, token string) {
-	Info("Configured profiles:")
+func logProfileURLs(srv *Server, profiles map[string]profile.Profile, token string) {
+	logger.Info("Configured profiles:")
 
 	// Collect and sort non-default profile names for consistent output.
 	names := make([]string, 0, len(profiles)-1)
@@ -173,7 +177,7 @@ func logProfileURLs(srv *Server, profiles map[string]Profile, token string) {
 		// Pad using the plain name length so ANSI codes in BoldGreen don't
 		// inflate the width and break column alignment.
 		padding := strings.Repeat(" ", maxLen-len(prf))
-		Infof("  %s%s  %s  (shell: %s | dir: %s)", BoldGreen(prf), padding, Bold(url), profile.Shell, profile.WorkingDirectory)
+		logger.Infof("  %s%s  %s  (shell: %s | dir: %s)", logger.BoldGreen(prf), padding, logger.Bold(url), profile.Shell, profile.WorkingDirectory)
 	}
 }
 
@@ -250,52 +254,52 @@ func Serve(ts *TerminalServer, shouldOpenBrowser bool, useTLS bool) {
 	if ts.Sessions == nil {
 		registry, err := SessionRegistryDir()
 		if err != nil {
-			Warnf("no session registry: %v", err)
+			logger.Warnf("no session registry: %v", err)
 		}
-		ts.Sessions = NewSessionManager(SessionManagerOptions{RegistryDir: registry, CommandSleep: ts.CommandSleep})
+		ts.Sessions = session.NewManager(session.ManagerOptions{RegistryDir: registry, CommandSleep: ts.CommandSleep})
 	}
-	Debug("starting b3tty server....")
+	logger.Debug("starting b3tty server....")
 	// Compress the embedded assets now rather than on the first request.
 	compressedAssets()
 	compressedDistAssets()
 
 	existing, err := ReadLockFile()
 	if err == nil && existing != nil {
-		Warnf("lock file found: another b3tty instance may already be running on port %d (pid %d)", existing.Port, existing.PID)
+		logger.Warnf("lock file found: another b3tty instance may already be running on port %d (pid %d)", existing.Port, existing.PID)
 	}
 	// Reconnect to the sessions a previous server left running, unless
 	// another server still has them: the scan ends quick sessions.
-	if err == nil && existing != nil && existing.PID != os.Getpid() && processAlive(existing.PID) {
-		Warnf("not scanning the session registry: pid %d, from the lock file, is still running", existing.PID)
+	if err == nil && existing != nil && existing.PID != os.Getpid() && session.ProcessAlive(existing.PID) {
+		logger.Warnf("not scanning the session registry: pid %d, from the lock file, is still running", existing.PID)
 	} else {
 		ts.Sessions.ScanRegistry()
 	}
 
 	protocol := ts.Server.URL.Scheme
 
-	Debugf("no-auth mode: %v", ts.Server.NoAuth)
+	logger.Debugf("no-auth mode: %v", ts.Server.NoAuth)
 	if !ts.Server.NoAuth {
 		var err error
-		ts.Token, err = generateToken(TOKEN_LENGTH)
+		ts.Token, err = auth.GenerateToken(auth.TOKEN_LENGTH)
 		if err != nil {
-			Fatalf("error generating token: %v", err)
+			logger.Fatalf("error generating token: %v", err)
 		}
 	}
 
 	if err := WriteLockFile(ts.Server.Port(), os.Getpid(), ts.Token, protocol); err != nil {
-		Warnf("could not write lock file: %v", err)
+		logger.Warnf("could not write lock file: %v", err)
 	}
 
 	uiUrl := ts.Server.buildUIUrl(ts.Token, ts.StartupProfile)
 
-	Debugf("open-browser on start up: %v", shouldOpenBrowser)
+	logger.Debugf("open-browser on start up: %v", shouldOpenBrowser)
 	if shouldOpenBrowser {
 		if err := OpenBrowser(uiUrl); err != nil {
-			Fatal("failed to open default browser")
+			logger.Fatal("failed to open default browser")
 		}
 	}
 
-	Infof("%s server started on %s", protocol, Bold(uiUrl))
+	logger.Infof("%s server started on %s", protocol, logger.Bold(uiUrl))
 
 	// Display the available profiles in the config file
 	if len(ts.Profiles) > 1 {
@@ -305,7 +309,7 @@ func Serve(ts *TerminalServer, shouldOpenBrowser bool, useTLS bool) {
 	httpServer := &http.Server{
 		Addr:         ts.Server.URL.Host,
 		Handler:      ts.newMux(),
-		ErrorLog:     NewWarnLogger(),
+		ErrorLog:     logger.NewWarnLogger(),
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 10 * time.Second,
 		IdleTimeout:  120 * time.Second,
@@ -315,7 +319,7 @@ func Serve(ts *TerminalServer, shouldOpenBrowser bool, useTLS bool) {
 
 	serverErr := make(chan error, 1)
 	go func() {
-		Debugf("use TLS: %v", useTLS)
+		logger.Debugf("use TLS: %v", useTLS)
 		if useTLS {
 			serverErr <- httpServer.ListenAndServeTLS(ts.Server.CertFilePath, ts.Server.KeyFilePath)
 		} else {
@@ -327,13 +331,13 @@ func Serve(ts *TerminalServer, shouldOpenBrowser bool, useTLS bool) {
 	case err = <-serverErr:
 		ts.Sessions.Shutdown()
 		if removeErr := RemoveLockFile(); removeErr != nil {
-			Warnf("could not remove lock file: %v", removeErr)
+			logger.Warnf("could not remove lock file: %v", removeErr)
 		}
 		if err != nil && err != http.ErrServerClosed {
-			Fatalf("%s server error: %v", protocol, err)
+			logger.Fatalf("%s server error: %v", protocol, err)
 		}
 	case sig := <-quit:
-		Infof("received signal %v, shutting down...", sig)
+		logger.Infof("received signal %v, shutting down...", sig)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		// Shutdown doesn't wait for hijacked connections (the WebSockets),
@@ -342,12 +346,12 @@ func Serve(ts *TerminalServer, shouldOpenBrowser bool, useTLS bool) {
 		ts.Sessions.Shutdown()
 		if err = httpServer.Shutdown(ctx); err != nil {
 			if removeErr := RemoveLockFile(); removeErr != nil {
-				Warnf("could not remove lock file: %v", removeErr)
+				logger.Warnf("could not remove lock file: %v", removeErr)
 			}
-			Fatalf("server shutdown error: %v", err)
+			logger.Fatalf("server shutdown error: %v", err)
 		}
 		if removeErr := RemoveLockFile(); removeErr != nil {
-			Warnf("could not remove lock file: %v", removeErr)
+			logger.Warnf("could not remove lock file: %v", removeErr)
 		}
 	}
 }

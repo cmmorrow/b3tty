@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/cmmorrow/b3tty/src/profile"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
@@ -835,8 +836,8 @@ func TestSaveProfileToConfig(t *testing.T) {
 		return out
 	}
 
-	profile := func(shell, title, wd, root string, commands []string) Profile {
-		return NewProfile(shell, wd, root, title, commands)
+	profile := func(shell, title, wd, root string, commands []string) profile.Profile {
+		return profile.New(shell, wd, root, title, commands)
 	}
 
 	t.Run("creates profiles section in empty file", func(t *testing.T) {

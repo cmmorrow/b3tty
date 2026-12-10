@@ -3,13 +3,13 @@ package cmd
 import (
 	"os"
 
-	"github.com/cmmorrow/b3tty/src"
+	"github.com/cmmorrow/b3tty/src/session"
 	"github.com/spf13/cobra"
 )
 
 // sessionHostCmd is the process that owns one session's pty behind a Unix
-// socket (src.RunSessionHostProcess). The server starts it with
-// src.SpawnSessionHost, which writes the session's spec on its stdin; it is
+// socket (session.RunHostProcess). The server starts it with
+// session.SpawnHost, which writes the session's spec on its stdin; it is
 // not meant to be run by hand, so it is hidden from help.
 var sessionHostCmd = &cobra.Command{
 	Use:    "session-host",
@@ -19,7 +19,7 @@ var sessionHostCmd = &cobra.Command{
 	// Replaces rootCmd's PersistentPreRun, so no themes are loaded.
 	PersistentPreRun: func(cmd *cobra.Command, args []string) {},
 	Run: func(cmd *cobra.Command, args []string) {
-		os.Exit(src.RunSessionHostProcess())
+		os.Exit(session.RunHostProcess())
 	},
 }
 
@@ -31,7 +31,7 @@ func isSessionHostInvocation() bool {
 }
 
 func init() {
-	// The id is read by src.RunSessionHostProcess from os.Args (the spec on
+	// The id is read by session.RunHostProcess from os.Args (the spec on
 	// stdin is authoritative); it is declared so cobra accepts it.
 	sessionHostCmd.Flags().String("id", "", "session id, so ps and the startup scan can identify the host")
 	rootCmd.AddCommand(sessionHostCmd)

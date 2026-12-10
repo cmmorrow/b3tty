@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cmmorrow/b3tty/src/profile"
+	"github.com/cmmorrow/b3tty/src/session"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -81,7 +83,7 @@ func newTestTerminalServer() *TerminalServer {
 		Client: client,
 		Theme:  Theme{},
 		Server: server,
-		Profiles: map[string]Profile{
+		Profiles: map[string]profile.Profile{
 			"default": {Title: "b3tty", Shell: "/bin/bash"},
 			"work":    {Title: "Work Terminal", Shell: "/bin/zsh"},
 		},
@@ -97,10 +99,10 @@ func newTestTerminalServer() *TerminalServer {
 		// connection (terminalHandler) panics with "assignment to entry in
 		// nil map".
 		WSClients: make(map[*websocket.Conn]*wsClient),
-		// Hosts run in-process (spawnInProcessHost) to keep handler tests
+		// Hosts run in-process (session.SpawnInProcessHost) to keep handler tests
 		// fast under -race; one end-to-end test spawns a real host.
-		Sessions: NewSessionManager(SessionManagerOptions{
-			Spawn:        spawnInProcessHost,
+		Sessions: session.NewManager(session.ManagerOptions{
+			Spawn:        session.SpawnInProcessHost(testSocketDir),
 			CommandSleep: func(time.Duration) {},
 		}),
 	}
@@ -238,7 +240,7 @@ func TestParseSizeParams(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestLogProfileURLs(t *testing.T) {
-	profiles := map[string]Profile{
+	profiles := map[string]profile.Profile{
 		DEFAULT_PROFILE_NAME: {Shell: "/bin/bash", WorkingDirectory: "/home/user"},
 		"work":               {Shell: "/bin/zsh", WorkingDirectory: "/home/user/work"},
 		"dev":                {Shell: "/bin/fish", WorkingDirectory: "/home/user/dev"},
@@ -303,49 +305,49 @@ func TestResolveProfileName(t *testing.T) {
 	tests := []struct {
 		name     string
 		query    url.Values
-		profiles map[string]Profile
+		profiles map[string]profile.Profile
 		expected string
 	}{
 		{
 			name:     "profile param present returns its value",
 			query:    queryWith("profile", "work"),
-			profiles: map[string]Profile{"work": {}},
+			profiles: map[string]profile.Profile{"work": {}},
 			expected: "work",
 		},
 		{
 			name:     "absent profile param returns default",
 			query:    url.Values{},
-			profiles: map[string]Profile{},
+			profiles: map[string]profile.Profile{},
 			expected: "default",
 		},
 		{
 			name:     "absent profile param returns default despite StartupProfile",
 			query:    url.Values{},
-			profiles: map[string]Profile{"work": {}},
+			profiles: map[string]profile.Profile{"work": {}},
 			expected: "default",
 		},
 		{
 			name:     "empty profile param returns default",
 			query:    queryWith("profile", ""),
-			profiles: map[string]Profile{},
+			profiles: map[string]profile.Profile{},
 			expected: "default",
 		},
 		{
 			name:     "unknown profile returns default",
 			query:    queryWith("profile", " dev "),
-			profiles: map[string]Profile{},
+			profiles: map[string]profile.Profile{},
 			expected: "default",
 		},
 		{
 			name:     "profile param with other params present",
 			query:    queryWith("token", "abc", "profile", "staging"),
-			profiles: map[string]Profile{"staging": {}},
+			profiles: map[string]profile.Profile{"staging": {}},
 			expected: "staging",
 		},
 		{
 			name:     "profile name with hyphens",
 			query:    queryWith("profile", "my-profile"),
-			profiles: map[string]Profile{"my-profile": {}},
+			profiles: map[string]profile.Profile{"my-profile": {}},
 			expected: "my-profile",
 		},
 	}
@@ -636,76 +638,6 @@ func TestParseResizeMessage(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// formatCommand
-// ---------------------------------------------------------------------------
-
-func TestFormatCommand(t *testing.T) {
-	tests := []struct {
-		name     string
-		input    string
-		expected []byte
-	}{
-		{
-			name:     "plain command gets newline appended",
-			input:    "ls -la",
-			expected: []byte("ls -la\n"),
-		},
-		{
-			name:     "leading whitespace is trimmed",
-			input:    "   ls -la",
-			expected: []byte("ls -la\n"),
-		},
-		{
-			name:     "trailing whitespace is trimmed",
-			input:    "ls -la   ",
-			expected: []byte("ls -la\n"),
-		},
-		{
-			name:     "surrounding whitespace is trimmed",
-			input:    "  ls -la  ",
-			expected: []byte("ls -la\n"),
-		},
-		{
-			name:     "empty string becomes a bare newline",
-			input:    "",
-			expected: []byte("\n"),
-		},
-		{
-			name:     "whitespace-only string becomes a bare newline",
-			input:    "   ",
-			expected: []byte("\n"),
-		},
-		{
-			name:     "command with internal spaces preserved",
-			input:    "echo hello world",
-			expected: []byte("echo hello world\n"),
-		},
-		{
-			name:     "tabs are trimmed from edges but internal ones preserved",
-			input:    "\techo\thello\t",
-			expected: []byte("echo\thello\n"),
-		},
-		{
-			name:     "command with special shell characters",
-			input:    "grep -r 'pattern' ./src",
-			expected: []byte("grep -r 'pattern' ./src\n"),
-		},
-		{
-			name:     "single character command",
-			input:    "q",
-			expected: []byte("q\n"),
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := formatCommand(tt.input)
-			assert.Equal(t, tt.expected, result)
-		})
-	}
-}
-
-// ---------------------------------------------------------------------------
 // authBackoffDelay
 // ---------------------------------------------------------------------------
 
@@ -949,7 +881,7 @@ func TestDisplayTermHandler(t *testing.T) {
 
 	t.Run("no-auth mode: token mismatch skips backoff and counter", func(t *testing.T) {
 		ts := newTestTerminalServer()
-		ts.Token = "" // no-auth mode; validateToken always passes with empty server token
+		ts.Token = "" // no-auth mode; auth.ValidToken always passes with empty server token
 		req := httptest.NewRequest(http.MethodGet, "/", nil)
 		w := httptest.NewRecorder()
 		ts.displayTermHandler(w, req)
@@ -1003,7 +935,7 @@ func TestDisplayTermHandler(t *testing.T) {
 		// POST /edit-profile) could break out of <title> and inject arbitrary
 		// HTML. html/template must escape it instead.
 		ts := newTestTerminalServer()
-		ts.Profiles["default"] = Profile{Title: `</title><script>alert(1)</script>`, Shell: "/bin/bash"}
+		ts.Profiles["default"] = profile.Profile{Title: `</title><script>alert(1)</script>`, Shell: "/bin/bash"}
 		req := httptest.NewRequest(http.MethodGet, "/?token=test-token-1234", nil)
 		w := httptest.NewRecorder()
 		ts.displayTermHandler(w, req)
@@ -1015,7 +947,7 @@ func TestDisplayTermHandler(t *testing.T) {
 	t.Run("HTML in profile name is escaped, not injected raw", func(t *testing.T) {
 		ts := newTestTerminalServer()
 		malicious := `"><img src=x onerror=alert(1)>`
-		ts.Profiles[malicious] = Profile{Title: "b3tty", Shell: "/bin/bash"}
+		ts.Profiles[malicious] = profile.Profile{Title: "b3tty", Shell: "/bin/bash"}
 		req := httptest.NewRequest(http.MethodGet, "/?token=test-token-1234&profile="+url.QueryEscape(malicious), nil)
 		w := httptest.NewRecorder()
 		ts.displayTermHandler(w, req)

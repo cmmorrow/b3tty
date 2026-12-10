@@ -4,19 +4,22 @@ import (
 	"encoding/json"
 	"net/http"
 	"sort"
+
+	"github.com/cmmorrow/b3tty/src/logger"
+	"github.com/cmmorrow/b3tty/src/profile"
 )
 
 // profileConfigHandler returns the stored config fields for a named profile.
 // GET /profile-config?name=<name>
 func (ts *TerminalServer) profileConfigHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" {
-		Warnf("%s %s: method not allowed: %s", r.Method, r.URL.Path, r.Method)
+		logger.Warnf("%s %s: method not allowed: %s", r.Method, r.URL.Path, r.Method)
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
 	name := r.URL.Query().Get("name")
 	if name == "" || name == DEFAULT_PROFILE_NAME {
-		Warnf("%s %s: bad request: invalid name %q", r.Method, r.URL.Path, name)
+		logger.Warnf("%s %s: bad request: invalid name %q", r.Method, r.URL.Path, name)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -24,7 +27,7 @@ func (ts *TerminalServer) profileConfigHandler(w http.ResponseWriter, r *http.Re
 	p, ok := ts.Profiles[name]
 	ts.StateMu.RUnlock()
 	if !ok {
-		Warnf("%s %s: profile %q not found", r.Method, r.URL.Path, name)
+		logger.Warnf("%s %s: profile %q not found", r.Method, r.URL.Path, name)
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
@@ -39,7 +42,7 @@ func (ts *TerminalServer) profileConfigHandler(w http.ResponseWriter, r *http.Re
 // The profile is saved to config but NOT activated.
 func (ts *TerminalServer) editProfileHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
-		Warnf("%s %s: method not allowed: %s", r.Method, r.URL.Path, r.Method)
+		logger.Warnf("%s %s: method not allowed: %s", r.Method, r.URL.Path, r.Method)
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
@@ -50,15 +53,15 @@ func (ts *TerminalServer) editProfileHandler(w http.ResponseWriter, r *http.Requ
 	r.Body = http.MaxBytesReader(w, r.Body, MAX_REQUEST_BODY_SIZE)
 	var req struct {
 		Name    string  `json:"name"`
-		Profile Profile `json:"profile"`
+		Profile profile.Profile `json:"profile"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		Warnf("%s %s: bad request: %v", r.Method, r.URL.Path, err)
+		logger.Warnf("%s %s: bad request: %v", r.Method, r.URL.Path, err)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	if req.Name == "" || req.Name == DEFAULT_PROFILE_NAME {
-		Warnf("%s %s: bad request: invalid name %q", r.Method, r.URL.Path, req.Name)
+		logger.Warnf("%s %s: bad request: invalid name %q", r.Method, r.URL.Path, req.Name)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -76,7 +79,7 @@ func (ts *TerminalServer) editProfileHandler(w http.ResponseWriter, r *http.Requ
 		shell = DEFAULT_SHELL
 	}
 
-	p := NewProfile(shell, req.Profile.WorkingDirectory, req.Profile.Root, req.Profile.Title, filtered)
+	p := profile.New(shell, req.Profile.WorkingDirectory, req.Profile.Root, req.Profile.Title, filtered)
 
 	ts.StateMu.Lock()
 	ts.Profiles[req.Name] = p
@@ -84,12 +87,12 @@ func (ts *TerminalServer) editProfileHandler(w http.ResponseWriter, r *http.Requ
 	ts.StateMu.Unlock()
 
 	if err := SaveProfileToConfig(ts.ConfigFile, req.Name, p); err != nil {
-		Errorf("edit-profile: failed to save config: %v", err)
+		logger.Errorf("edit-profile: failed to save config: %v", err)
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 
-	Debugf("saved profile %q", req.Name)
+	logger.Debugf("saved profile %q", req.Name)
 	writeJSON(w, editProfileResponse{ProfileNames: profileNames}, "edit-profile")
 }
 
@@ -97,7 +100,7 @@ func (ts *TerminalServer) editProfileHandler(w http.ResponseWriter, r *http.Requ
 // POST /delete-profile  body: {"name":"<name>"}
 func (ts *TerminalServer) deleteProfileHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
-		Warnf("%s %s: method not allowed: %s", r.Method, r.URL.Path, r.Method)
+		logger.Warnf("%s %s: method not allowed: %s", r.Method, r.URL.Path, r.Method)
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
@@ -110,12 +113,12 @@ func (ts *TerminalServer) deleteProfileHandler(w http.ResponseWriter, r *http.Re
 		Name string `json:"name"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		Warnf("%s %s: bad request: %v", r.Method, r.URL.Path, err)
+		logger.Warnf("%s %s: bad request: %v", r.Method, r.URL.Path, err)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	if req.Name == "" || req.Name == DEFAULT_PROFILE_NAME {
-		Warnf("%s %s: bad request: invalid name %q", r.Method, r.URL.Path, req.Name)
+		logger.Warnf("%s %s: bad request: invalid name %q", r.Method, r.URL.Path, req.Name)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -126,17 +129,17 @@ func (ts *TerminalServer) deleteProfileHandler(w http.ResponseWriter, r *http.Re
 	ts.StateMu.Unlock()
 
 	if err := DeleteProfileFromConfig(ts.ConfigFile, req.Name); err != nil {
-		Errorf("delete-profile: failed to save config: %v", err)
+		logger.Errorf("delete-profile: failed to save config: %v", err)
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 
-	Debugf("deleted profile %q", req.Name)
+	logger.Debugf("deleted profile %q", req.Name)
 	writeJSON(w, editProfileResponse{ProfileNames: profileNames}, "delete-profile")
 }
 
 // nonDefaultProfileNames returns a sorted slice of all profile names except "default".
-func nonDefaultProfileNames(profiles map[string]Profile) []string {
+func nonDefaultProfileNames(profiles map[string]profile.Profile) []string {
 	names := make([]string, 0, len(profiles))
 	for name := range profiles {
 		if name != DEFAULT_PROFILE_NAME {

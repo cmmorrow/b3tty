@@ -3,10 +3,10 @@ package cmd
 import (
 	"time"
 
+	"github.com/cmmorrow/b3tty/src"
+	"github.com/cmmorrow/b3tty/src/logger"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
-
-	"github.com/cmmorrow/b3tty/src"
 )
 
 var debug bool
@@ -43,30 +43,30 @@ configuration. For additional security, b3tty supports TLS over https and wss.`,
 	// nearest one walking up from the executing command), because the server
 	// must not start against a config file it could not fully decode.
 	PersistentPreRun: func(cmd *cobra.Command, args []string) {
-		src.SetDebug(debug)
+		logger.SetDebug(debug)
 		if configLoadErr != nil {
-			src.Fatalf("config validation error: %v", configLoadErr)
+			logger.Fatalf("config validation error: %v", configLoadErr)
 		}
 		loadThemes(true)
 	},
 	Run: func(cmd *cobra.Command, args []string) {
 		if err := src.ValidateTheme(&theme); err != nil {
-			src.Fatalf("theme validation error: %v", err)
+			logger.Fatalf("theme validation error: %v", err)
 		}
 		if !src.ValidatePortNumber(port) {
-			src.Fatalf("port number must be 1 - 65535")
+			logger.Fatalf("port number must be 1 - 65535")
 		}
 		if !src.ValidateShowMenubar(showMenubar) {
-			src.Fatalf("show-menubar must be one of: hover, visible, disable")
+			logger.Fatalf("show-menubar must be one of: hover, visible, disable")
 		}
 		if !src.ValidateDefaultSession(defaultSession) {
-			src.Fatalf("default-session must be one of: quick, persistent")
+			logger.Fatalf("default-session must be one of: quick, persistent")
 		}
 		if rows < 10 {
-			src.Fatalf("rows must be 10 or greater")
+			logger.Fatalf("rows must be 10 or greater")
 		}
 		if columns < 10 {
-			src.Fatalf("columns must be 10 or greater")
+			logger.Fatalf("columns must be 10 or greater")
 		}
 		if tls {
 			// Remap the default TLS port
@@ -76,7 +76,7 @@ configuration. For additional security, b3tty supports TLS over https and wss.`,
 		}
 		if startupProfile != "" {
 			if _, ok := profiles[startupProfile]; !ok {
-				src.Fatalf("profile %q not found in config", startupProfile)
+				logger.Fatalf("profile %q not found in config", startupProfile)
 			}
 		} else {
 			startupProfile = src.DEFAULT_PROFILE_NAME

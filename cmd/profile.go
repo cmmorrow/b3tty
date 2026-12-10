@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/cmmorrow/b3tty/src"
+	"github.com/cmmorrow/b3tty/src/profile"
 	"github.com/spf13/cobra"
 )
 
@@ -156,7 +157,7 @@ Changes are persisted immediately but do not affect any running b3tty session.`,
 			commands = profileCommands
 		}
 
-		p := src.NewProfile(shell, dir, root, title, commands)
+		p := profile.New(shell, dir, root, title, commands)
 		if err := src.SaveProfileToConfig(configPath, name, p); err != nil {
 			cmdLog.Fatalf("failed to save profile: %v", err)
 		}

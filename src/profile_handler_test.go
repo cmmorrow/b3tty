@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/cmmorrow/b3tty/src/profile"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -18,7 +19,7 @@ import (
 func TestProfileConfigHandler(t *testing.T) {
 	newTS := func() *TerminalServer {
 		ts := newTestTerminalServer()
-		ts.Profiles["dev"] = Profile{Shell: "/bin/bash", WorkingDirectory: "~/dev", Title: "Dev", Root: "/", Commands: []string{"echo ready"}}
+		ts.Profiles["dev"] = profile.Profile{Shell: "/bin/bash", WorkingDirectory: "~/dev", Title: "Dev", Root: "/", Commands: []string{"echo ready"}}
 		return ts
 	}
 
@@ -73,7 +74,7 @@ func TestProfileConfigHandler(t *testing.T) {
 		w := httptest.NewRecorder()
 		ts.profileConfigHandler(w, req)
 		require.Equal(t, http.StatusOK, w.Code)
-		var resp Profile
+		var resp profile.Profile
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 		assert.Equal(t, "/bin/bash", resp.Shell)
 		assert.Equal(t, "~/dev", resp.WorkingDirectory)
@@ -84,12 +85,12 @@ func TestProfileConfigHandler(t *testing.T) {
 
 	t.Run("GET profile with nil commands returns empty slice", func(t *testing.T) {
 		ts := newTS()
-		ts.Profiles["nocommands"] = Profile{Shell: "/bin/zsh"}
+		ts.Profiles["nocommands"] = profile.Profile{Shell: "/bin/zsh"}
 		req := httptest.NewRequest(http.MethodGet, "/profile-config?name=nocommands", nil)
 		w := httptest.NewRecorder()
 		ts.profileConfigHandler(w, req)
 		require.Equal(t, http.StatusOK, w.Code)
-		var resp Profile
+		var resp profile.Profile
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 		assert.Equal(t, []string{}, resp.Commands)
 	})
@@ -194,7 +195,7 @@ func TestEditProfileHandler(t *testing.T) {
 
 	t.Run("response contains sorted non-default profileNames", func(t *testing.T) {
 		ts := newTS()
-		ts.Profiles["zebra"] = Profile{Shell: "/bin/sh"}
+		ts.Profiles["zebra"] = profile.Profile{Shell: "/bin/sh"}
 		req := httptest.NewRequest(http.MethodPost, "/edit-profile", bytes.NewReader(encodeBody("alpha", "", "", "", "", nil)))
 		w := httptest.NewRecorder()
 		ts.editProfileHandler(w, req)
@@ -289,7 +290,7 @@ func TestDeleteProfileHandler(t *testing.T) {
 
 	t.Run("response contains updated sorted profileNames", func(t *testing.T) {
 		ts := newTS()
-		ts.Profiles["alpha"] = Profile{Shell: "/bin/sh"}
+		ts.Profiles["alpha"] = profile.Profile{Shell: "/bin/sh"}
 		body, _ := json.Marshal(map[string]string{"name": "work"})
 		req := httptest.NewRequest(http.MethodPost, "/delete-profile", bytes.NewReader(body))
 		w := httptest.NewRecorder()

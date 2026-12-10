@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/cmmorrow/b3tty/src/logger"
 )
 
 // Paths inside a plugin store. Each installed theme's package is kept,
@@ -365,21 +367,21 @@ func (s *PluginStore) LoadThemes(verify bool) map[string]InstalledTheme {
 	}
 	reg, err := s.readRegistry()
 	if err != nil {
-		Warnf("installed themes are not loaded: %v", err)
+		logger.Warnf("installed themes are not loaded: %v", err)
 		return themes
 	}
 	for _, e := range reg.themeEntries() {
 		t, err := s.loadTheme(e, verify)
 		if err != nil {
-			Warnf("installed theme %q is skipped: %v", e.Name, err)
+			logger.Warnf("installed theme %q is skipped: %v", e.Name, err)
 			continue
 		}
 		name := t.Manifest.Name
 		if t.Modified {
-			Warnf("installed theme %q has been modified since it was installed; run 'b3tty theme verify' for details", name)
+			logger.Warnf("installed theme %q has been modified since it was installed; run 'b3tty theme verify' for details", name)
 		}
 		if _, dup := themes[name]; dup {
-			Warnf("installed theme %q is skipped: another installed theme has the same name", name)
+			logger.Warnf("installed theme %q is skipped: another installed theme has the same name", name)
 			continue
 		}
 		themes[name] = t
@@ -548,7 +550,7 @@ func (s *PluginStore) Install(data []byte, isUserTheme func(string) bool, replac
 	}
 	if oldDigest != "" {
 		if err := os.RemoveAll(filepath.Dir(s.packagePath(oldDigest))); err != nil {
-			Warnf("removing the previous version of %q: %v", name, err)
+			logger.Warnf("removing the previous version of %q: %v", name, err)
 		}
 	}
 	return result, nil
@@ -596,7 +598,7 @@ func (s *PluginStore) Uninstall(name string) error {
 	}
 	if digest != "" {
 		if err := os.RemoveAll(filepath.Dir(s.packagePath(digest))); err != nil {
-			Warnf("removing the package of %q: %v", name, err)
+			logger.Warnf("removing the package of %q: %v", name, err)
 		}
 	}
 	return nil

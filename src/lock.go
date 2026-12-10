@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+
+	"github.com/cmmorrow/b3tty/src/session"
 )
 
 // LockFile holds the runtime state written when a b3tty server starts.
@@ -81,5 +83,5 @@ func RemoveLockFile() error {
 // still running. A lock file whose process is gone was left by a server
 // that crashed or was killed.
 func (lf *LockFile) ServerAlive() bool {
-	return processAlive(lf.PID)
+	return session.ProcessAlive(lf.PID)
 }
