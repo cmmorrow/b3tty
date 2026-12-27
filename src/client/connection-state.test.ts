@@ -152,6 +152,31 @@ describe("connectionReducer: persistent tab", () => {
         expect(connectionView(s).dialog).toMatchObject({ action: "Re-attach" });
     });
 
+    it("stops for good when the session is unavailable, on a page load or a reconnect", () => {
+        const retrying = run(
+            persistent(),
+            { type: "attached", session: info() },
+            { type: "socket-closed", clean: false },
+            { type: "retry" }
+        );
+        for (const start of [persistent(), retrying]) {
+            const s = run(start, { type: "unavailable" });
+            expect(s.phase).toBe("unavailable");
+            expect(acceptsInput(s)).toBe(false);
+            expect(connectionView(s)).toEqual({
+                badge: null,
+                dialog: { message: "This session has ended, or its link is no longer valid." },
+            });
+            for (const a of [
+                { type: "socket-closed", clean: true },
+                { type: "retry" },
+                { type: "reattach" },
+            ] as ConnectionAction[]) {
+                expect(connectionReducer(s, a)).toBe(s);
+            }
+        }
+    });
+
     it("tells its own retries from a page load, Re-attach and Retry", () => {
         expect(isReconnect(persistent())).toBe(false);
         const retrying = run(

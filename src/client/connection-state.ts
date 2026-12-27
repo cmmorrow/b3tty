@@ -19,11 +19,13 @@ import type { SessionInfo } from "./types.ts";
  * - reconnecting: a persistent tab's WebSocket dropped; a retry is scheduled.
  * - taken-over: another tab attached to the session. Only Re-attach leaves it.
  * - ended: the shell exited (exitCode, -1 for a signal).
+ * - unavailable: the server is up, but the session has ended or the tab's link to it
+ *   isn't valid, so there is nothing to retry.
  * - disconnected: a persistent tab gave up reconnecting. Re-attach tries again.
  * - closed: a quick tab's WebSocket closed without an exit code.
  */
 export type ConnectionPhase =
-    "connecting" | "attached" | "reconnecting" | "taken-over" | "ended" | "disconnected" | "closed";
+    "connecting" | "attached" | "reconnecting" | "taken-over" | "unavailable" | "ended" | "disconnected" | "closed";
 
 export interface ConnectionState {
     phase: ConnectionPhase;
@@ -45,6 +47,7 @@ export interface ConnectionState {
 export type ConnectionAction =
     | { type: "attached"; session?: SessionInfo }
     | { type: "taken-over" }
+    | { type: "unavailable" }
     | { type: "exited"; code: number }
     | { type: "host-lost" }
     | { type: "socket-closed"; clean: boolean }
@@ -102,6 +105,8 @@ export function connectionReducer(state: ConnectionState, action: ConnectionActi
             return state.phase === "attached" || state.phase === "connecting"
                 ? { ...state, phase: "taken-over" }
                 : state;
+        case "unavailable":
+            return state.phase === "connecting" ? { ...state, phase: "unavailable" } : state;
         case "exited":
             return live(state.phase) ? { ...state, phase: "ended", exitCode: action.code } : state;
         case "host-lost":
@@ -267,6 +272,11 @@ export function connectionView(state: ConnectionState): ConnectionView {
                     dismissable: false,
                 },
             };
+        case "unavailable":
+            return {
+                badge: null,
+                dialog: { message: "This session has ended, or its link is no longer valid." },
+            };
         case "ended":
             return { badge: null, dialog: { message: exitMessage(state.exitCode) } };
         case "disconnected":
@@ -275,7 +285,7 @@ export function connectionView(state: ConnectionState): ConnectionView {
                 dialog: {
                     message: state.hostLost
                         ? "Lost the connection to the session's host. It may have stopped responding."
-                        : "Couldn't reconnect. The server may be down, or the session may have ended.",
+                        : "Couldn't reconnect. The server may be down.",
                     action: "Retry",
                     dismissable: false,
                 },

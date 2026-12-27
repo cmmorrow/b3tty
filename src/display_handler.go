@@ -26,6 +26,12 @@ import (
 //go:embed templates/terminal.tmpl
 var templ string
 
+// sessionUnavailablePage is the 403 page for a URL naming a session that has
+// ended or whose token isn't valid.
+//
+//go:embed templates/session_unavailable.html
+var sessionUnavailablePage []byte
+
 // terminalTemplate is parsed once at package init instead of on every
 // request. displayTermHandler is the hottest path in the server (every page
 // load), so re-parsing this compile-time-embedded, never-changing template
@@ -186,7 +192,15 @@ func (ts *TerminalServer) displayTermHandler(w http.ResponseWriter, r *http.Requ
 		} else {
 			logger.Warnf("%s %s: forbidden: invalid or missing token", r.Method, r.URL.Path)
 		}
+		if query.Get("session") == "" || (ts.Sessions != nil && ts.Sessions.Closed()) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		csp := GetCSPHeaders()
+		w.Header().Set("Content-Security-Policy", csp.String())
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write(sessionUnavailablePage)
 		return
 	}
 

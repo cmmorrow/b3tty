@@ -289,7 +289,7 @@ The session manager lists every running session: its nickname (or its id when it
 
 A tab on a persistent session keeps the session in its URL, so reloading it or opening a bookmark of it later attaches to the same shell. On attaching, the tab redraws the session's recent output (up to the last 1 MB) and full-screen programs such as editors redraw themselves.
 
-If a persistent tab's connection drops, for example because the server restarted, it reconnects on its own, showing a small "Reconnecting…" badge. After 10 attempts, about a minute and a half, it gives up and offers **Retry**. A tab that reconnects never takes the session back from another tab that attached to it meanwhile: it says the session was taken over and offers **Re-attach**. While a tab can't reach its session (taken over, reconnecting, or given up), the terminal hides its cursor and ignores the keyboard.
+If a persistent tab's connection drops, for example because the server restarted, it reconnects on its own, showing a small "Reconnecting…" badge. After 10 attempts, about a minute and a half, it gives up and offers **Retry**. If the server answers but the session has ended, or the link isn't valid, the tab says so and stops trying, as does a tab of an ended session reopened from the browser's history or a bookmark. A tab that reconnects never takes the session back from another tab that attached to it meanwhile: it says the session was taken over and offers **Re-attach**. While a tab can't reach its session (taken over, reconnecting, or given up), the terminal hides its cursor and ignores the keyboard.
 
 When a quick session's shell exits, or its connection closes, a dialog says so; a quick tab never reconnects.
 

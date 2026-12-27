@@ -66,8 +66,11 @@ type Manager struct {
 
 	mu       sync.Mutex
 	sessions map[string]*managedSession
-	closed   bool
-	onChange func()
+	// redialing holds the tokens, by id, of sessions out of the list while
+	// reconnect dials their host again.
+	redialing map[string]string
+	closed    bool
+	onChange  func()
 
 	// changed wakes the goroutine OnChange starts. It holds at most one
 	// pending wake-up, so a burst of changes runs onChange once or twice,
@@ -155,7 +158,7 @@ func NewManager(opts ManagerOptions) *Manager {
 	if opts.PollInterval <= 0 {
 		opts.PollInterval = UNREACHABLE_POLL_INTERVAL
 	}
-	return &Manager{opts: opts, sessions: make(map[string]*managedSession), changed: make(chan struct{}, 1)}
+	return &Manager{opts: opts, sessions: make(map[string]*managedSession), redialing: make(map[string]string), changed: make(chan struct{}, 1)}
 }
 
 // OnChange sets f to run whenever the session list changes: a session is
@@ -384,21 +387,26 @@ func (m *Manager) watch(id string, ms *managedSession) {
 	defer close(ms.removed)
 	sess := ms.sess
 	<-sess.Done()
-	m.mu.Lock()
-	if cur, ok := m.sessions[id]; ok && cur == ms {
-		delete(m.sessions, id)
-	}
-	info := ms.info
-	closed := m.closed
-	m.mu.Unlock()
-	defer m.notify()
-
 	ended := true
 	dropped := false
 	if rs, ok := sess.(*Remote); ok {
 		ended = rs.GotExited()
 		dropped = !ended && !rs.wasClosed()
 	}
+	m.mu.Lock()
+	info := ms.info
+	closed := m.closed
+	redial := dropped && !closed && info.Mode != ModeQuick
+	if cur, ok := m.sessions[id]; ok && cur == ms {
+		delete(m.sessions, id)
+	}
+	if redial {
+		// In the same step as the removal, so Pending never misses it.
+		m.redialing[id] = ms.token
+	}
+	m.mu.Unlock()
+	defer m.notify()
+
 	switch {
 	case ended:
 		code := fmt.Sprint(sess.ExitCode())
@@ -412,10 +420,13 @@ func (m *Manager) watch(id string, ms *managedSession) {
 	case info.Mode == ModeQuick:
 		// A quick session runs in the server and has no host to keep.
 		logger.Debugf("session %s: quick session closed", id)
-	case dropped && !closed:
+	case redial:
 		// The connection broke but the host may still be running: dial it
 		// again, or list it as kill-only, so it never goes unlisted.
 		m.reconnect(info, ms.token)
+		m.mu.Lock()
+		delete(m.redialing, id)
+		m.mu.Unlock()
 		return
 	default:
 		logger.Debugf("session %s: disconnected from its host; keeping its registry file", id)
@@ -448,15 +459,28 @@ func (m *Manager) Get(id string) (Session, Info, bool) {
 }
 
 // SessionToken returns persistent session id's own token, which its URL
-// carries. Quick sessions have none.
+// carries. Quick sessions have none. A session whose host is being dialed
+// again still has its token.
 func (m *Manager) SessionToken(id string) (string, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	ms, ok := m.sessions[id]
-	if !ok || ms.token == "" {
-		return "", false
+	token := m.redialing[id]
+	if ms, ok := m.sessions[id]; ok {
+		token = ms.token
 	}
-	return ms.token, true
+	return token, token != ""
+}
+
+// Pending reports whether a session Get or Resolve didn't find may still be
+// back: its host is being dialed again, it came back meanwhile, or the
+// manager is shut down, which leaves persistent sessions running. If not,
+// session id is gone for good.
+func (m *Manager) Pending(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, live := m.sessions[id]
+	_, redialing := m.redialing[id]
+	return m.closed || live || redialing
 }
 
 // ValidSessionToken reports whether token is session id's own token,

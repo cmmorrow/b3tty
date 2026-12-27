@@ -267,7 +267,7 @@ export function buildWsUrl(
  * fully parsed and rendered the data — used by debug timing to mark the end of a round-trip.
  * Text messages are JSON control messages, dispatched by type to onSettings, onTheme
  * (whose name is "" when the server switched to no theme), onThemes, onSession (the
- * tab's own session: attached, taken-over, exited, disconnected) and onSessions (the
+ * tab's own session: attached, taken-over, unavailable, exited, disconnected) and onSessions (the
  * session list broadcast).
  */
 export function handleSocketMessage(
@@ -1365,6 +1365,8 @@ export async function main(config: TermConfig): Promise<void> {
                 return;
             case "taken-over":
                 return dispatch({ type: "taken-over" });
+            case "unavailable":
+                return dispatch({ type: "unavailable" });
             case "exited":
                 return dispatch({ type: "exited", code: msg.code });
             case "disconnected":
@@ -1467,10 +1469,10 @@ export async function main(config: TermConfig): Promise<void> {
             document.title = sessionTitle(conn.nickname, pageTitle);
         }
         if (acceptsInput(conn) !== acceptsInput(prev)) setTerminalActive(term, acceptsInput(conn));
-        if (conn.phase === "ended" || conn.phase === "closed") {
+        if (conn.phase === "ended" || conn.phase === "closed" || conn.phase === "unavailable") {
             listenerController.abort();
             disableCursor(term);
-            term.writeln("[exited]");
+            term.writeln(conn.phase === "unavailable" ? "[session unavailable]" : "[exited]");
         }
         render();
     }

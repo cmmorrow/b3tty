@@ -85,6 +85,10 @@ describe("isSessionControl", () => {
         expect(isSessionControl({ type: "session", state: "disconnected" })).toBe(true);
     });
 
+    it("accepts unavailable", () => {
+        expect(isSessionControl({ type: "session", state: "unavailable" })).toBe(true);
+    });
+
     it("requires exited's code", () => {
         expect(isSessionControl({ type: "session", state: "exited", code: 0 })).toBe(true);
         expect(isSessionControl({ type: "session", state: "exited", code: -1 })).toBe(true);

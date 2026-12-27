@@ -142,6 +142,10 @@ func (o *wsOutput) send(p []byte) error {
 //   - "taken-over": another tab attached to the session, or already had it
 //     when this one tried to reconnect; the WebSocket closes next, and the
 //     tab must not reconnect on its own.
+//   - "unavailable": the session the tab named has ended, or its token isn't
+//     valid; the WebSocket closes next, and retrying can't help. It is the
+//     only message sent, and the only one a request without a valid token
+//     gets (refuseUnavailable).
 //   - "exited": the shell ended, with its exit code (-1 for a signal).
 //   - "disconnected": the server lost its connection to the session's
 //     host; the session may still be running and can be re-attached.
@@ -181,6 +185,22 @@ func writeControl(client *wsClient, msg any) {
 	if err := client.conn.WriteMessage(websocket.TextMessage, data); err != nil {
 		logger.Debugf("write control message: %v", err)
 	}
+}
+
+// refuseUnavailable answers a /ws naming a session that is gone, or giving a
+// token that isn't valid for it. It says so over an upgraded WebSocket,
+// because a browser hides a failed upgrade's status from the page, which would
+// take it for a server that is down and keep retrying. Both cases get the same
+// answer, so it doesn't tell someone without a token which sessions exist. The
+// connection is never added to WSClients, so it gets no broadcasts.
+func refuseUnavailable(w http.ResponseWriter, r *http.Request) {
+	ws, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		logger.Errorf("upgrader error: %v", err)
+		return
+	}
+	defer ws.Close()
+	writeControl(&wsClient{conn: ws}, sessionControl{Type: "session", State: "unavailable"})
 }
 
 // restoreSession is default-session auto: it attaches clientID to the most
@@ -239,6 +259,10 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 	// port could open a shell.
 	if !ts.pageTokenValid(r) {
 		logger.Warnf("%s %s: forbidden: invalid or missing token", r.Method, r.URL.Path)
+		if r.URL.Query().Get("session") != "" && !ts.Sessions.Closed() {
+			refuseUnavailable(w, r)
+			return
+		}
 		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 		return
 	}
@@ -257,7 +281,8 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	// An attach is checked before the upgrade too, so a bad one is an HTTP
-	// error with a reason rather than a WebSocket that closes at once.
+	// error with a reason rather than a WebSocket that closes at once, except
+	// for a session that is gone, which the tab must be told (refuseUnavailable).
 	attachID := ""
 	if name := query.Get("session"); name != "" {
 		id, ok := ts.Sessions.Resolve(name)
@@ -266,8 +291,13 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 			_, info, ok = ts.Sessions.Get(id)
 		}
 		switch {
+		case !ok && ts.Sessions.Pending(name):
+			// The tab sees a failed connection and tries again.
+			http.Error(w, "the session is reconnecting; try again", http.StatusServiceUnavailable)
+			return
 		case !ok:
-			http.Error(w, fmt.Sprintf("no running session is named %q", name), http.StatusNotFound)
+			logger.Debugf("no running session is named %q", name)
+			refuseUnavailable(w, r)
 			return
 		case info.Mode != session.ModePersistent:
 			http.Error(w, "a quick session belongs to its own tab and can't be attached", http.StatusConflict)
