@@ -85,7 +85,7 @@ export function connectionReducer(state: ConnectionState, action: ConnectionActi
             if (state.phase !== "connecting") return state;
             const s = action.session;
             // A tab that named no session becomes persistent when the server opened
-            // a persistent one for it (default-session: persistent).
+            // or re-attached a persistent one for it (default-session: new or auto).
             const persistent = state.persistent || s?.mode === "persistent";
             return {
                 ...state,

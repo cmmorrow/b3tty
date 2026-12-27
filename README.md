@@ -159,7 +159,7 @@ Controls the appearance and dimensions of the terminal.
 | `font-size` | int | `14` | Terminal font size in pixels. |
 | `ligatures` | bool | `false` | Show the font's ligatures (for example `->` drawn as an arrow) when the font has them, such as Fira Code or JetBrains Mono. Off unless you turn it on; a font without ligatures looks the same either way. Can also be changed with `b3tty settings set --ligatures` (or `--ligatures=false`) or in the Settings editor's Terminal tab, and takes effect in open sessions immediately. In Safari, ligatures only show with a font that comes with macOS (see `font-family`). |
 | `translucent-shades` | bool | `false` | Draw the shade characters `░`, `▒`, and `▓` (U+2591–U+2593, CP437 0xB0–0xB2) as solid blocks of the text color at 25%, 50%, and 75% opacity, instead of the font's dithered patterns. With a background-image theme, the image shows through them. Copied text keeps the original characters. Can also be changed with `b3tty settings set --translucent-shades` (or `--translucent-shades=false`) or in the Settings editor's Terminal tab, and takes effect in open sessions immediately. |
-| `default-session` | string | `quick` | The kind of session a new tab opens when its URL names none: `quick` or `persistent` (see [Sessions](#sessions)). Any other value is rejected when b3tty starts. Can also be set with `b3tty start --default-session`, `b3tty settings set --default-session`, or in the Settings editor's Terminal tab (**New Tabs Open**). A change applies to tabs opened afterwards; open sessions keep their kind. |
+| `default-session` | string | `auto` | What a tab opens when its URL names no session: `quick` (a quick session), `new` (a new persistent session) or `auto` (re-attach to the persistent session most recently left by a tab, or a new one if none is free; see [Sessions](#sessions)). Any other value is rejected when b3tty starts. Can also be set with `b3tty start --default-session`, `b3tty settings set --default-session`, or in the Settings editor's Terminal tab (**New Tabs Open**). A change applies to tabs opened afterwards; open sessions keep their kind. |
 | `rows` | int | `24` | Number of terminal rows. |
 | `columns` | int | `0` | Number of terminal columns. `0` means auto-fit to the browser window width. |
 
@@ -257,17 +257,23 @@ Profile names are sorted alphabetically and aligned for readability.
 
 Every tab runs its shell in a session, and a session is one of two kinds:
 
-- **Quick** — the session belongs to its tab: closing or reloading the tab ends it, and so does stopping the server. This is how b3tty has always worked, and it is the default.
+- **Quick** — the session belongs to its tab: closing or reloading the tab ends it, and so does stopping the server. This is how b3tty worked before persistent sessions.
 - **Persistent** — the session keeps running after its tab closes, and after the server stops or restarts, until its shell exits or you end it. Any tab can attach to it later and pick up where it left off.
 
-A tab whose URL names no session opens the kind set by `default-session` (see [`terminal`](#terminal)). A quick session's shell runs under the b3tty server itself. A persistent session's shell runs under its own small b3tty process (a *session host*), which is what lets it outlive the server. Sessions don't survive logging out or rebooting the machine.
+A tab whose URL names no session, such as the one `b3tty start` opens, opens what `default-session` says (see [`terminal`](#terminal)):
+
+- `auto` (the default) re-attaches to the persistent session that a tab most recently detached from, whether that tab, the browser or the server closed, so opening b3tty again picks up where you left off. It only picks a session no tab is attached to, never taking one over; with none free, it starts a new persistent session. The URL's profile is ignored when it re-attaches.
+- `new` always starts a new persistent session.
+- `quick` starts a quick session.
+
+Tabs restored from the browser's history name their sessions in their URLs, so they re-attach to the same sessions whatever `default-session` says. A quick session's shell runs under the b3tty server itself. A persistent session's shell runs under its own small b3tty process (a *session host*), which is what lets it outlive the server. Sessions don't survive logging out or rebooting the machine.
 
 ### Starting sessions
 
 The menu bar's **Session** menu and the command palette's **Sessions** group start sessions in a new browser tab, leaving the current tab and its session as they are:
 
 - **New Persistent Session** (`new:persistent-session`) starts a persistent session at the current tab's size and with its profile.
-- **New Quick Session** (`new:quick-session`) opens a quick session, even when `default-session` is `persistent`. A URL with `?mode=quick` does the same.
+- **New Quick Session** (`new:quick-session`) opens a quick session, whatever `default-session` says. A URL with `?mode=quick` does the same.
 - **Attach to Session…** (`attach:session`) opens the session manager.
 
 If the browser blocks the new tab, a dialog asks you to allow pop-ups for b3tty; if the server can't be reached or refuses, the new tab closes and a dialog says why.

@@ -154,7 +154,7 @@ changes a session that is already open.`,
 			cmdLog.Fatalf("invalid show-menubar %q: must be one of hover, visible, disable", currentShowMenubar)
 		}
 		if !src.ValidateDefaultSession(currentDefaultSession) {
-			cmdLog.Fatalf("invalid default-session %q: must be quick or persistent", currentDefaultSession)
+			cmdLog.Fatalf("invalid default-session %q: must be %s", currentDefaultSession, src.DefaultSessionHelp)
 		}
 		serverCfg := src.NewSettingsServerConfig(currentPort, currentNoAuth, currentNoBrowser, currentShowMenubar)
 		terminalCfg := src.TerminalClient{
@@ -165,7 +165,7 @@ changes a session that is already open.`,
 			Columns:           currentColumns,
 			Ligatures:         currentLigatures,
 			TranslucentShades: currentTranslucentShades,
-			DefaultSession:    src.DefaultSessionMode(currentDefaultSession),
+			DefaultSession:    src.MustNormalizeDefaultSession(currentDefaultSession),
 		}
 
 		if err := src.SaveSettingsToConfig(configPath, serverCfg, terminalCfg); err != nil {
@@ -404,7 +404,7 @@ func init() {
 	settingsSetCmd.Flags().BoolVar(&setAutoResize, "auto-resize", true, "Auto-resize terminal to fit browser window; when false, rows and columns are used (requires restart)")
 	settingsSetCmd.Flags().BoolVar(&setLigatures, "ligatures", src.DEFAULT_LIGATURES, "Show font ligatures when the font has them")
 	settingsSetCmd.Flags().BoolVar(&setTranslucentShades, "translucent-shades", src.DEFAULT_TRANSLUCENT_SHADES, "Draw the shade characters ░▒▓ as solid blocks at 25%, 50%, and 75% opacity instead of the font's dithered glyphs")
-	settingsSetCmd.Flags().StringVar(&setDefaultSession, "default-session", src.DEFAULT_SESSION_MODE, "The kind of session a new tab opens: quick (ends with the tab) or persistent (outlives it); applies to tabs opened afterwards")
+	settingsSetCmd.Flags().StringVar(&setDefaultSession, "default-session", src.DEFAULT_SESSION_MODE, "What a new tab opens: quick (a session that ends with the tab), new (a new persistent session) or auto (re-attach to the last detached persistent session, or open a new one); applies to tabs opened afterwards")
 	settingsSetCmd.Flags().IntVar(&setRows, "rows", src.DEFAULT_ROWS, "Fixed terminal height in rows, minimum 10 (requires restart; ignored when auto-resize is true)")
 	settingsSetCmd.Flags().IntVar(&setColumns, "columns", src.DEFAULT_COLS, "Fixed terminal width in columns, minimum 10 (requires restart; ignored when auto-resize is true)")
 

@@ -31,6 +31,9 @@ var (
 	ErrNicknameTaken = errors.New("nickname is already used by a running session")
 	// ErrManagerClosed is returned by Create after Shutdown.
 	ErrManagerClosed = errors.New("session manager is shut down")
+	// ErrAttached is AttachDetached's error for a session a client is
+	// already attached to.
+	ErrAttached = errors.New("a client is attached to the session")
 )
 
 // ManagerOptions configures NewManager. The server sets
@@ -106,11 +109,23 @@ type Info struct {
 	Socket    string
 	PID       int
 	CreatedAt time.Time
+	// DetachedAt is when a tab last detached, zero if none has (see
+	// LastUsed).
+	DetachedAt time.Time
 	// Cols and Rows are the pty's size, as last set through the manager.
 	Cols, Rows uint16
 	// State is attached or detached, or for a session whose host can only
 	// be killed, not-responding or needs-old-version.
 	State State
+}
+
+// LastUsed is when the session was last in use: when a tab last detached,
+// or for one never detached, when it was created.
+func (i Info) LastUsed() time.Time {
+	if i.DetachedAt.IsZero() {
+		return i.CreatedAt
+	}
+	return i.DetachedAt
 }
 
 // CreateOptions describes a session for Create.
@@ -538,12 +553,47 @@ func (m *Manager) Attach(id, clientID string, w io.Writer, onTakeover func()) ([
 // AttachScreen is Attach that also reports whether the replay left the
 // alternate screen on, for sessions that know (false for the rest).
 func (m *Manager) AttachScreen(id, clientID string, w io.Writer, onTakeover func()) (replay []byte, altScreen bool, err error) {
+	return m.attachScreen(id, clientID, w, onTakeover, false)
+}
+
+// AttachDetached is AttachScreen for a session no client is attached to:
+// it fails with ErrAttached rather than take the session over. The check
+// and the attach are one step, so two callers can't both get the session.
+func (m *Manager) AttachDetached(id, clientID string, w io.Writer, onTakeover func()) (replay []byte, altScreen bool, err error) {
+	return m.attachScreen(id, clientID, w, onTakeover, true)
+}
+
+// RestoreCandidates lists the sessions a tab can re-attach to without
+// taking one over: persistent, detached and not kill-only, most recently
+// used (LastUsed) first.
+func (m *Manager) RestoreCandidates() []Info {
+	var list []Info
+	for _, info := range m.List() {
+		if info.Mode == ModePersistent && info.State == StateDetached {
+			list = append(list, info)
+		}
+	}
+	sort.SliceStable(list, func(i, j int) bool {
+		return list[i].LastUsed().After(list[j].LastUsed())
+	})
+	return list
+}
+
+func (m *Manager) attachScreen(id, clientID string, w io.Writer, onTakeover func(), onlyDetached bool) (replay []byte, altScreen bool, err error) {
 	ms, err := m.get(id)
 	if err != nil {
 		return nil, false, err
 	}
 	ms.attachMu.Lock()
 	defer ms.attachMu.Unlock()
+	if onlyDetached {
+		m.mu.Lock()
+		attached := ms.info.ClientID != ""
+		m.mu.Unlock()
+		if attached {
+			return nil, false, ErrAttached
+		}
+	}
 	if sa, ok := ms.sess.(screenAttacher); ok {
 		replay, altScreen, err = sa.AttachScreen(w)
 	} else {
@@ -576,6 +626,7 @@ func (m *Manager) Detach(id, clientID string) {
 	ours := ms.info.ClientID == clientID
 	if ours {
 		ms.info.ClientID, ms.onTakeover = "", nil
+		ms.info.DetachedAt = time.Now()
 	}
 	m.mu.Unlock()
 	if ours {

@@ -801,7 +801,7 @@ export function newTabSearch(search: string, runToken: string | null, set: Recor
 
 /**
  * The URL of a new tab on a quick session (New Quick Session): mode=quick makes /ws
- * open a quick one even when default-session is persistent. Its token is the run
+ * open a quick one whatever default-session says. Its token is the run
  * token, as any quick tab's is.
  */
 export function quickSessionUrl(search: string, runToken: string | null): string {

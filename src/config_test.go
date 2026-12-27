@@ -280,27 +280,34 @@ terminal:
 		assert.True(t, cfg.Terminal.TranslucentShades)
 	})
 
-	t.Run("default-session keeps its quick seed unless the file sets it", func(t *testing.T) {
+	t.Run("default-session keeps its auto seed unless the file sets it", func(t *testing.T) {
 		absent := writeTempConfig(t, "terminal:\n  font-size: 16\n")
 		cfg := Config{Terminal: TerminalClient{DefaultSession: DEFAULT_SESSION_MODE}}
 		_, err := LoadConfig(absent, &cfg)
 		require.NoError(t, err)
-		assert.Equal(t, DefaultSessionMode(SESSION_MODE_QUICK), cfg.Terminal.DefaultSession)
+		assert.Equal(t, DefaultSessionMode(SESSION_MODE_AUTO), cfg.Terminal.DefaultSession)
 
-		on := writeTempConfig(t, "terminal:\n  default-session: persistent\n")
-		cfg = Config{Terminal: TerminalClient{DefaultSession: DEFAULT_SESSION_MODE}}
-		_, err = LoadConfig(on, &cfg)
-		require.NoError(t, err)
-		assert.Equal(t, DefaultSessionMode(SESSION_MODE_PERSISTENT), cfg.Terminal.DefaultSession)
+		for value, want := range map[string]string{
+			"quick":      SESSION_MODE_QUICK,
+			"new":        SESSION_MODE_NEW,
+			"auto":       SESSION_MODE_AUTO,
+			"persistent": SESSION_MODE_NEW, // the undocumented alias
+		} {
+			on := writeTempConfig(t, "terminal:\n  default-session: "+value+"\n")
+			cfg = Config{Terminal: TerminalClient{DefaultSession: DEFAULT_SESSION_MODE}}
+			_, err = LoadConfig(on, &cfg)
+			require.NoError(t, err, value)
+			assert.Equal(t, DefaultSessionMode(want), cfg.Terminal.DefaultSession, value)
+		}
 	})
 
-	t.Run("default-session other than quick or persistent is rejected with its line", func(t *testing.T) {
+	t.Run("default-session other than quick, new or auto is rejected with its line", func(t *testing.T) {
 		path := writeTempConfig(t, "terminal:\n  font-size: 16\n  default-session: forever\n")
 		cfg := Config{Terminal: TerminalClient{DefaultSession: DEFAULT_SESSION_MODE}}
 		_, err := LoadConfig(path, &cfg)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "line 3")
-		assert.Contains(t, err.Error(), `default-session must be "quick" or "persistent", not "forever"`)
+		assert.Contains(t, err.Error(), `default-session must be quick, new or auto, not "forever"`)
 
 		wrongType := writeTempConfig(t, "terminal:\n  default-session: [quick]\n")
 		_, err = LoadConfig(wrongType, &cfg)

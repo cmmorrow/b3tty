@@ -354,7 +354,7 @@ func TestLogFirstSessionTiming(t *testing.T) {
 func TestTerminalHandlerRealHost(t *testing.T) {
 	ts := newTestTerminalServer()
 	ts.Profiles["default"] = profile.Profile{Shell: "/bin/sh"}
-	ts.Client.DefaultSession = SESSION_MODE_PERSISTENT
+	ts.Client.DefaultSession = SESSION_MODE_NEW
 	ts.Sessions = sessiontest.NewTestManager(t, sessiontest.RealHostSpawner(t))
 	wsURL := newWSTestServer(t, ts)
 	conn, ch, _, err := dialAndRead(t, wsURL, nil)

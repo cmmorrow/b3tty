@@ -360,3 +360,84 @@ func TestSessionManagerConnectionDrop(t *testing.T) {
 func spawnInProcessHost(spec HostSpec) (*SpawnedHost, error) {
 	return SpawnInProcessHost(testSocketDir)(spec)
 }
+
+func TestSessionManagerRestoreCandidates(t *testing.T) {
+	t.Run("lists detached persistent sessions, most recently detached first", func(t *testing.T) {
+		m := newTestManager(t, spawnInProcessHost)
+		never, _, err := m.Create(catSession(ModePersistent, "never"))
+		require.NoError(t, err)
+		older, _, err := m.Create(catSession(ModePersistent, "older"))
+		require.NoError(t, err)
+		newer, _, err := m.Create(catSession(ModePersistent, "newer"))
+		require.NoError(t, err)
+		busy, _, err := m.Create(catSession(ModePersistent, "busy"))
+		require.NoError(t, err)
+		quick, _, err := m.Create(catSession(ModeQuick, ""))
+		require.NoError(t, err)
+
+		var w collector
+		for _, id := range []string{older.ID, newer.ID, busy.ID, quick.ID} {
+			_, err := m.Attach(id, "tab-"+id, &w, nil)
+			require.NoError(t, err)
+		}
+		m.Detach(older.ID, "tab-"+older.ID)
+		time.Sleep(10 * time.Millisecond)
+		m.Detach(newer.ID, "tab-"+newer.ID)
+
+		var ids []string
+		for _, info := range m.RestoreCandidates() {
+			ids = append(ids, info.ID)
+		}
+		// never was created before the others were detached, so it is the
+		// least recently used; busy and the quick session are attached.
+		assert.Equal(t, []string{newer.ID, older.ID, never.ID}, ids)
+	})
+
+	t.Run("AttachDetached never takes a session over", func(t *testing.T) {
+		m := newTestManager(t, spawnInProcessHost)
+		info, _, err := m.Create(catSession(ModePersistent, ""))
+		require.NoError(t, err)
+
+		var a, b collector
+		_, _, err = m.AttachDetached(info.ID, "tab-a", &a, func() { t.Error("tab-a must not be taken over") })
+		require.NoError(t, err)
+		_, _, err = m.AttachDetached(info.ID, "tab-b", &b, nil)
+		assert.ErrorIs(t, err, ErrAttached)
+		_, cur, _ := m.Get(info.ID)
+		assert.Equal(t, "tab-a", cur.ClientID)
+
+		m.Detach(info.ID, "tab-a")
+		_, cur, _ = m.Get(info.ID)
+		assert.False(t, cur.DetachedAt.IsZero(), "a detach is recorded")
+		_, _, err = m.AttachDetached(info.ID, "tab-b", &b, nil)
+		require.NoError(t, err)
+	})
+
+	t.Run("an adopted session keeps the detach time its host reports", func(t *testing.T) {
+		dir := shortTempDir(t)
+		m1 := newRegistryManager(t, dir, ManagerOptions{})
+		info, _, err := m1.Create(catSession(ModePersistent, "kept"))
+		require.NoError(t, err)
+		var w collector
+		_, err = m1.Attach(info.ID, "tab", &w, nil)
+		require.NoError(t, err)
+		before := time.Now()
+		// The server going away detaches the tab, as far as the host knows.
+		m1.Shutdown()
+		require.Eventually(t, func() bool {
+			rs, hello, err := dialRemoteSession(info.Socket, hostWait)
+			if err != nil {
+				return false
+			}
+			_ = rs.Close()
+			return !hello.DetachedAt.IsZero()
+		}, hostWait, 5*time.Millisecond)
+
+		m2 := newRegistryManager(t, dir, ManagerOptions{})
+		assert.Equal(t, map[string]scanOutcome{info.ID: scanAdopted}, m2.scanRegistry())
+		_, adopted, ok := m2.Get(info.ID)
+		require.True(t, ok)
+		assert.False(t, adopted.DetachedAt.Before(before.Add(-time.Second)), "detached when the server went away")
+		require.Len(t, m2.RestoreCandidates(), 1)
+	})
+}

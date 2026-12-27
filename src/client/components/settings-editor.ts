@@ -1,5 +1,5 @@
 import { postSettings } from "../api.ts";
-import type { SessionMode, SettingsConfig, SettingsServerConfig } from "../types.ts";
+import type { DefaultSessionMode, SettingsConfig, SettingsServerConfig } from "../types.ts";
 import {
     BASE_STYLES,
     BUTTON_STYLES,
@@ -294,9 +294,10 @@ if (typeof HTMLElement !== "undefined") {
             this.#defaultSessionInput = document.createElement("select");
             this.#defaultSessionInput.className = "select-input";
             for (const [value, label] of [
+                ["auto", "Last detached session"],
+                ["new", "New persistent session"],
                 ["quick", "Quick session"],
-                ["persistent", "Persistent session"],
-            ] as [SessionMode, string][]) {
+            ] as [DefaultSessionMode, string][]) {
                 const option = document.createElement("option");
                 option.value = value;
                 option.textContent = label;
@@ -305,7 +306,7 @@ if (typeof HTMLElement !== "undefined") {
             terminalPanel.appendChild(
                 this.#makeSettingGroup(
                     "New Tabs Open",
-                    "The kind of session a new tab starts. A quick session ends when its tab closes; a persistent one keeps running, and a reload or bookmark of the tab re-attaches to it. Applies to tabs opened afterwards.",
+                    "What a tab opened without a session in its URL starts. Last detached session re-attaches to the persistent session most recently left by a closed tab, browser or server, or starts a new one if none is free. A persistent session keeps running after its tab closes; a quick one ends with it. Applies to tabs opened afterwards.",
                     this.#defaultSessionInput
                 )
             );
@@ -404,7 +405,7 @@ if (typeof HTMLElement !== "undefined") {
                 this.#dispatch({
                     type: "fieldChanged",
                     field: "defaultSession",
-                    value: this.#defaultSessionInput.value as SessionMode,
+                    value: this.#defaultSessionInput.value as DefaultSessionMode,
                 })
             );
             this.#showMenubarInput.addEventListener("change", () =>

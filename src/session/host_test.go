@@ -255,6 +255,31 @@ func TestSessionHost(t *testing.T) {
 		assert.True(t, dialHost(t, h.socket).hello(t).Attached)
 	})
 
+	t.Run("hello reports when the attached client last let go", func(t *testing.T) {
+		h := startTestHost(t, ModePersistent, "cat")
+		c := dialHost(t, h.socket)
+		assert.True(t, c.hello(t).DetachedAt.IsZero(), "never detached")
+
+		c.send(t, AttachMsg{})
+		waitFor[AttachedMsg](t, c, 0)
+		c.send(t, DetachMsg{})
+		var first time.Time
+		require.Eventually(t, func() bool {
+			first = dialHost(t, h.socket).hello(t).DetachedAt
+			return !first.IsZero()
+		}, hostWait, 5*time.Millisecond)
+
+		// A connection that closes while attached (a server that stopped
+		// or crashed) counts as a detach too.
+		d := dialHost(t, h.socket)
+		d.send(t, AttachMsg{})
+		waitFor[AttachedMsg](t, d, 0)
+		require.NoError(t, d.conn.Close())
+		require.Eventually(t, func() bool {
+			return dialHost(t, h.socket).hello(t).DetachedAt.After(first)
+		}, hostWait, 5*time.Millisecond)
+	})
+
 	t.Run("the socket is mode 0600", func(t *testing.T) {
 		h := startTestHost(t, ModePersistent, "cat")
 		fi, err := os.Stat(h.socket)

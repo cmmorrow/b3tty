@@ -60,7 +60,7 @@ configuration. For additional security, b3tty supports TLS over https and wss.`,
 			logger.Fatalf("show-menubar must be one of: hover, visible, disable")
 		}
 		if !src.ValidateDefaultSession(defaultSession) {
-			logger.Fatalf("default-session must be one of: quick, persistent")
+			logger.Fatalf("default-session must be one of: %s", src.DefaultSessionHelp)
 		}
 		if rows < 10 {
 			logger.Fatalf("rows must be 10 or greater")
@@ -131,7 +131,7 @@ func init() {
 	startCmd.Flags().BoolVar(&noAuth, "no-auth", false, "Disable API token verification. Using this flag will reduce security posture.")
 	startCmd.Flags().BoolVar(&noBrowser, "no-browser", false, "Disables opening b3tty in the default browser.")
 	startCmd.Flags().StringVar(&showMenubar, "show-menubar", src.DEFAULT_SHOW_MENUBAR, "Menu bar visibility: hover, visible, or disable.")
-	startCmd.Flags().StringVar(&defaultSession, "default-session", src.DEFAULT_SESSION_MODE, "The kind of session a new tab opens: quick (ends with the tab) or persistent (outlives it).")
+	startCmd.Flags().StringVar(&defaultSession, "default-session", src.DEFAULT_SESSION_MODE, "What a new tab opens: quick (a session that ends with the tab), new (a new persistent session) or auto (re-attach to the last detached persistent session, or open a new one).")
 	startCmd.Flags().BoolVar(&debug, "debug", false, "Enable debug logging.")
 	startCmd.Flags().StringVar(&startupProfile, "profile", "", "Profile to load on startup. Must exist in the config file.")
 }

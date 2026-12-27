@@ -134,6 +134,10 @@ type HelloReplyMsg struct {
 	CreatedAt time.Time `json:"created_at"`
 	// Attached reports whether a client is attached to the session.
 	Attached bool `json:"attached"`
+	// DetachedAt is when a client last detached, zero if none has. A host
+	// from before it existed omits it, which reads as zero, so adding it
+	// needed no protocol version bump.
+	DetachedAt time.Time `json:"detached_at,omitzero"`
 }
 
 // AttachMsg asks the host to send output to this connection (server → host).

@@ -224,8 +224,8 @@ export interface TerminalClient {
     columns: number;
     ligatures: boolean;
     translucentShades: boolean;
-    /** The kind of session a tab opens when its URL names none. */
-    defaultSession: SessionMode;
+    /** What a tab opens when its URL names no session. */
+    defaultSession: DefaultSessionMode;
 }
 
 export interface SettingsConfig {
@@ -263,6 +263,13 @@ export interface PaletteCommand {
 
 /** How long a session lives: a quick one ends with its tab, a persistent one outlives it. */
 export type SessionMode = "quick" | "persistent";
+
+/**
+ * The default-session setting: what a tab whose URL names no session opens. quick: a
+ * quick session; new: a new persistent session; auto: the most recently detached
+ * persistent session no tab is attached to, else a new persistent one.
+ */
+export type DefaultSessionMode = "quick" | "new" | "auto";
 
 /**
  * A session's state in the session list. not-responding and needs-old-version

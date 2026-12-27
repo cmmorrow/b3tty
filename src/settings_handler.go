@@ -2,7 +2,6 @@ package src
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -93,15 +92,17 @@ func (ts *TerminalServer) settingsHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Absent means quick: a tab whose page predates the setting sends none.
+	// Absent means the default: a tab whose page predates the setting sends none.
 	if req.Terminal.DefaultSession == "" {
 		req.Terminal.DefaultSession = DEFAULT_SESSION_MODE
 	}
-	if !ValidateDefaultSession(string(req.Terminal.DefaultSession)) {
+	mode, ok := NormalizeDefaultSession(string(req.Terminal.DefaultSession))
+	if !ok {
 		logger.Warnf("%s %s: bad request: invalid default-session %q", r.Method, r.URL.Path, req.Terminal.DefaultSession)
-		http.Error(w, fmt.Sprintf("default-session must be %q or %q", SESSION_MODE_QUICK, SESSION_MODE_PERSISTENT), http.StatusBadRequest)
+		http.Error(w, "default-session must be "+DefaultSessionHelp, http.StatusBadRequest)
 		return
 	}
+	req.Terminal.DefaultSession = mode
 
 	if req.Terminal.FontSize < 1 {
 		logger.Warnf("%s %s: bad request: invalid font-size %d", r.Method, r.URL.Path, req.Terminal.FontSize)

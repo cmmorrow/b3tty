@@ -3,7 +3,7 @@
  * can be tested under bun test. The component dispatches an action for each user event
  * and server response, and renders whatever state comes back.
  */
-import type { SessionMode, SettingsConfig, SettingsServerConfig } from "../types.ts";
+import type { DefaultSessionMode, SettingsConfig, SettingsServerConfig } from "../types.ts";
 
 export type SettingsTab = "server" | "terminal";
 
@@ -17,8 +17,8 @@ export interface SettingsForm {
     fontSize: string;
     ligatures: boolean;
     translucentShades: boolean;
-    /** The kind of session a new tab opens; applies to tabs opened afterwards. */
-    defaultSession: SessionMode;
+    /** What a new tab opens; applies to tabs opened afterwards. */
+    defaultSession: DefaultSessionMode;
     autoResize: boolean;
     rows: string;
     columns: string;
@@ -74,7 +74,7 @@ const BLANK_FORM: SettingsForm = formFromSettings({
         columns: 0,
         ligatures: false,
         translucentShades: false,
-        defaultSession: "quick",
+        defaultSession: "auto",
     },
 });
 

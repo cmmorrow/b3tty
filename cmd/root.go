@@ -161,7 +161,7 @@ func initConfig() {
 			Columns:           columns,
 			Ligatures:         ligatures,
 			TranslucentShades: translucentShades,
-			DefaultSession:    src.DefaultSessionMode(defaultSession),
+			DefaultSession:    src.MustNormalizeDefaultSession(defaultSession),
 		},
 	}
 
