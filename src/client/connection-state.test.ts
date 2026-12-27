@@ -7,6 +7,7 @@ import {
     connectionDialogStep,
     exitMessage,
     initialConnectionState,
+    isReconnect,
     nudgedSize,
     parseSessionParams,
     reconnectDelay,
@@ -136,6 +137,33 @@ describe("connectionReducer: persistent tab", () => {
         expect(connectionReducer(s, { type: "socket-closed", clean: true })).toBe(s);
         expect(connectionReducer(s, { type: "retry" })).toBe(s);
         expect(run(s, { type: "reattach" })).toMatchObject({ phase: "connecting", attempt: 0 });
+    });
+
+    it("stops when a reconnect finds another tab attached", () => {
+        const retrying = run(
+            persistent(),
+            { type: "attached", session: info() },
+            { type: "socket-closed", clean: false },
+            { type: "retry" }
+        );
+        const s = run(retrying, { type: "taken-over" });
+        expect(s.phase).toBe("taken-over");
+        expect(connectionReducer(s, { type: "socket-closed", clean: true })).toBe(s);
+        expect(connectionView(s).dialog).toMatchObject({ action: "Re-attach" });
+    });
+
+    it("tells its own retries from a page load, Re-attach and Retry", () => {
+        expect(isReconnect(persistent())).toBe(false);
+        const retrying = run(
+            persistent(),
+            { type: "attached", session: info() },
+            { type: "socket-closed", clean: false },
+            { type: "retry" }
+        );
+        expect(isReconnect(retrying)).toBe(true);
+        expect(isReconnect(run(retrying, { type: "taken-over" }, { type: "reattach" }))).toBe(false);
+        const gaveUp: ConnectionState = { ...retrying, phase: "disconnected" };
+        expect(isReconnect(run(gaveUp, { type: "reattach" }))).toBe(false);
     });
 
     it("remembers a lost host while reconnecting, and forgets it on attach", () => {

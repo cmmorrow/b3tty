@@ -31,8 +31,8 @@ var (
 	ErrNicknameTaken = errors.New("nickname is already used by a running session")
 	// ErrManagerClosed is returned by Create after Shutdown.
 	ErrManagerClosed = errors.New("session manager is shut down")
-	// ErrAttached is AttachDetached's error for a session a client is
-	// already attached to.
+	// ErrAttached is the error of an attach that won't take over
+	// (AttachDetached, Reattach) for a session another client has.
 	ErrAttached = errors.New("a client is attached to the session")
 )
 
@@ -553,14 +553,23 @@ func (m *Manager) Attach(id, clientID string, w io.Writer, onTakeover func()) ([
 // AttachScreen is Attach that also reports whether the replay left the
 // alternate screen on, for sessions that know (false for the rest).
 func (m *Manager) AttachScreen(id, clientID string, w io.Writer, onTakeover func()) (replay []byte, altScreen bool, err error) {
-	return m.attachScreen(id, clientID, w, onTakeover, false)
+	return m.attachScreen(id, clientID, w, onTakeover, nil)
 }
 
 // AttachDetached is AttachScreen for a session no client is attached to:
 // it fails with ErrAttached rather than take the session over. The check
 // and the attach are one step, so two callers can't both get the session.
 func (m *Manager) AttachDetached(id, clientID string, w io.Writer, onTakeover func()) (replay []byte, altScreen bool, err error) {
-	return m.attachScreen(id, clientID, w, onTakeover, true)
+	return m.Reattach(id, clientID, "", w, onTakeover)
+}
+
+// Reattach is AttachDetached for a client reconnecting after its connection
+// dropped: it may also replace previous, its own earlier client id, which is
+// still attached if the server hasn't noticed the drop yet.
+func (m *Manager) Reattach(id, clientID, previous string, w io.Writer, onTakeover func()) (replay []byte, altScreen bool, err error) {
+	return m.attachScreen(id, clientID, w, onTakeover, func(current string) bool {
+		return current == "" || current == previous
+	})
 }
 
 // RestoreCandidates lists the sessions a tab can re-attach to without
@@ -579,18 +588,20 @@ func (m *Manager) RestoreCandidates() []Info {
 	return list
 }
 
-func (m *Manager) attachScreen(id, clientID string, w io.Writer, onTakeover func(), onlyDetached bool) (replay []byte, altScreen bool, err error) {
+// attachScreen attaches clientID, unless mayReplace is set and says no to the
+// client now attached ("" for none), which fails with ErrAttached.
+func (m *Manager) attachScreen(id, clientID string, w io.Writer, onTakeover func(), mayReplace func(current string) bool) (replay []byte, altScreen bool, err error) {
 	ms, err := m.get(id)
 	if err != nil {
 		return nil, false, err
 	}
 	ms.attachMu.Lock()
 	defer ms.attachMu.Unlock()
-	if onlyDetached {
+	if mayReplace != nil {
 		m.mu.Lock()
-		attached := ms.info.ClientID != ""
+		current := ms.info.ClientID
 		m.mu.Unlock()
-		if attached {
+		if !mayReplace(current) {
 			return nil, false, ErrAttached
 		}
 	}

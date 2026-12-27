@@ -8,8 +8,8 @@
  * setting says. A quick one connects once: its WebSocket closing ends it, as it
  * always has. A persistent one, like a tab opened with ?session=, is a persistent
  * tab from its first attach. A persistent tab reconnects on its own after an
- * unexpected drop, except after a take-over, where reconnecting would take the
- * session back from the other tab: that waits for the user's Re-attach.
+ * unexpected drop, but never takes the session back from a tab that attached to it
+ * meanwhile (isReconnect): like any take-over, that waits for the user's Re-attach.
  */
 import type { SessionInfo } from "./types.ts";
 
@@ -98,7 +98,10 @@ export function connectionReducer(state: ConnectionState, action: ConnectionActi
             };
         }
         case "taken-over":
-            return state.phase === "attached" ? { ...state, phase: "taken-over" } : state;
+            // While connecting, it answers a reconnect: another tab got there first.
+            return state.phase === "attached" || state.phase === "connecting"
+                ? { ...state, phase: "taken-over" }
+                : state;
         case "exited":
             return live(state.phase) ? { ...state, phase: "ended", exitCode: action.code } : state;
         case "host-lost":
@@ -130,6 +133,14 @@ export function connectionReducer(state: ConnectionState, action: ConnectionActi
  */
 export function reconnectDelay(attempt: number): number {
     return Math.min(500 * 2 ** Math.max(0, attempt - 1), 15_000);
+}
+
+/**
+ * Whether the connection being opened is the tab retrying on its own, rather than a
+ * page load, Re-attach or Retry, which may take the session over from another tab.
+ */
+export function isReconnect(state: ConnectionState): boolean {
+    return state.persistent && state.phase === "connecting" && state.attempt > 0;
 }
 
 /** The session and token a persistent tab's URL carries, or null for a quick tab. */

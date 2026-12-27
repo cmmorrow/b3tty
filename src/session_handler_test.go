@@ -991,6 +991,45 @@ func TestTerminalHandlerDefaultSession(t *testing.T) {
 		assert.Equal(t, "quick", attached["session"].(map[string]any)["mode"])
 	})
 
+	t.Run("a reconnect never takes over from another tab, only from its own dropped connection", func(t *testing.T) {
+		s := newSessionTestServer(t)
+		s.ts.Client.DefaultSession = SESSION_MODE_NEW
+		_, ch1, _, err := dialWS(t, s.wsURL(url.Values{"token": {s.ts.Token}}))
+		require.NoError(t, err)
+		a1 := newTabReader(ch1).control("session", "attached")
+		require.NotNil(t, a1)
+		id := a1["session"].(map[string]any)["id"].(string)
+		first := a1["clientId"].(string)
+		require.NotEmpty(t, first)
+		again := func(client string) url.Values {
+			return url.Values{"session": {id}, "token": {s.ts.Token}, "reconnect": {"1"}, "client": {client}}
+		}
+
+		// The server hasn't noticed that the first connection dropped.
+		_, ch2, _, err := dialWS(t, s.wsURL(again(first)))
+		require.NoError(t, err)
+		a2 := newTabReader(ch2).control("session", "attached")
+		require.NotNil(t, a2, "a tab may replace its own connection")
+		second := a2["clientId"].(string)
+
+		// Any other tab's reconnect, or one that never attached, is refused.
+		for _, client := range []string{first, ""} {
+			_, ch, _, err := dialWS(t, s.wsURL(again(client)))
+			require.NoError(t, err)
+			r := newTabReader(ch)
+			require.NotNil(t, r.control("session", "taken-over"))
+			assert.True(t, r.waitClosed())
+			_, info, ok := s.ts.Sessions.Get(id)
+			require.True(t, ok)
+			assert.Equal(t, second, info.ClientID, "the session stays with the tab that has it")
+		}
+
+		// Without reconnect (a reload, a bookmark, Re-attach) it takes over.
+		_, ch3, _, err := dialWS(t, s.wsURL(url.Values{"session": {id}, "token": {s.ts.Token}}))
+		require.NoError(t, err)
+		require.NotNil(t, newTabReader(ch3).control("session", "attached"))
+	})
+
 	t.Run("a change to the setting never converts an open session", func(t *testing.T) {
 		s := newSessionTestServer(t)
 		s.ts.Client.DefaultSession = SESSION_MODE_QUICK

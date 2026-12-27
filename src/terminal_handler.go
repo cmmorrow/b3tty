@@ -139,8 +139,9 @@ func (o *wsOutput) send(p []byte) error {
 //     on a persistent session that authenticated with the run token (one
 //     this /ws created, or one opened from the session manager) also gets
 //     the session's own token, for its URL.
-//   - "taken-over": another tab attached to the session; the WebSocket
-//     closes next, and the tab must not reconnect on its own.
+//   - "taken-over": another tab attached to the session, or already had it
+//     when this one tried to reconnect; the WebSocket closes next, and the
+//     tab must not reconnect on its own.
 //   - "exited": the shell ended, with its exit code (-1 for a signal).
 //   - "disconnected": the server lost its connection to the session's
 //     host; the session may still be running and can be re-attached.
@@ -160,6 +161,10 @@ type sessionControl struct {
 	// holds the sequence that did (it was trimmed off the buffer's front).
 	AltScreen bool `json:"altScreen,omitempty"`
 	Code      *int `json:"code,omitempty"`
+	// ClientID names this connection, on "attached". A tab that reconnects
+	// sends it back as ?client=, so the server can tell its dropped
+	// connection from another tab's.
+	ClientID string `json:"clientId,omitempty"`
 }
 
 // writeControl sends msg to client as a JSON text message, holding the
@@ -217,6 +222,10 @@ func (ts *TerminalServer) restoreSession(clientID string, out *wsOutput, onTakeo
 // taking it over from any tab already attached, and resizes it to
 // cols/rows when both are given. Closing the WebSocket only detaches it.
 // The request may carry the session's own token instead of the run token.
+// With &reconnect=1 (a tab retrying after its connection dropped, not a page
+// load or Re-attach) it never takes over from another tab: the tab is told
+// "taken-over" instead. &client= names the tab's dropped connection, which
+// it may replace.
 //
 // Session output goes to the WebSocket through wsOutput, after the
 // "attached" control message and the replay; a goroutine forwards
@@ -381,13 +390,22 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 		}
 	}()
 	if !restored {
-		replay, altScreen, err = ts.Sessions.AttachScreen(info.ID, clientID, out, onTakeover)
+		if attachID != "" && query.Get("reconnect") == "1" {
+			replay, altScreen, err = ts.Sessions.Reattach(info.ID, clientID, query.Get("client"), out, onTakeover)
+		} else {
+			replay, altScreen, err = ts.Sessions.AttachScreen(info.ID, clientID, out, onTakeover)
+		}
+		if errors.Is(err, session.ErrAttached) {
+			logger.Debugf("session %s: another tab has it; not taking it back on a reconnect", info.ID)
+			writeControl(client, sessionControl{Type: "session", State: "taken-over"})
+			return
+		}
 		if err != nil {
 			logger.Errorf("attach session: %v", err)
 			return
 		}
 	}
-	attached := sessionControl{Type: "session", State: "attached", AltScreen: altScreen}
+	attached := sessionControl{Type: "session", State: "attached", AltScreen: altScreen, ClientID: clientID}
 	if _, cur, ok := ts.Sessions.Get(info.ID); ok {
 		j := session.NewJSON(cur)
 		attached.Session = &j
