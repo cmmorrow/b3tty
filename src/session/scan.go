@@ -304,15 +304,16 @@ func (m *Manager) scanRecord(rec Record) scanOutcome {
 
 	case err == nil:
 		info := Info{
-			ID:        rec.ID,
-			Mode:      hello.Mode,
-			Nickname:  hello.Nickname,
-			Profile:   hello.Profile,
-			Socket:    rec.Socket,
-			PID:       hello.PID,
-			CreatedAt: hello.CreatedAt,
-			Cols:      hello.Cols,
-			Rows:      hello.Rows,
+			ID:         rec.ID,
+			Mode:       hello.Mode,
+			Nickname:   hello.Nickname,
+			Profile:    hello.Profile,
+			Socket:     rec.Socket,
+			PID:        hello.PID,
+			CreatedAt:  hello.CreatedAt,
+			DetachedAt: hello.DetachedAt,
+			Cols:       hello.Cols,
+			Rows:       hello.Rows,
 		}
 		token := rec.Token
 		if token == "" {
@@ -416,6 +417,9 @@ func (m *Manager) reconnect(info Info, token string) {
 	if err == nil {
 		info.Nickname, info.PID, info.Cols, info.Rows = hello.Nickname, hello.PID, hello.Cols, hello.Rows
 		info.ClientID, info.State = "", sessionStateNone
+		if hello.DetachedAt.After(info.DetachedAt) {
+			info.DetachedAt = hello.DetachedAt
+		}
 		if aerr := m.adopt(rs, info, token); aerr != nil {
 			_ = rs.Close()
 			logger.Warnf("session %s: reconnect: %v", id, aerr)

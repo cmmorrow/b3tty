@@ -377,7 +377,7 @@ func TestSettingsHandlerDefaultSession(t *testing.T) {
 		return ts
 	}
 
-	for _, mode := range []DefaultSessionMode{SESSION_MODE_PERSISTENT, SESSION_MODE_QUICK} {
+	for _, mode := range []DefaultSessionMode{SESSION_MODE_NEW, SESSION_MODE_AUTO, SESSION_MODE_QUICK} {
 		t.Run(fmt.Sprintf("POST defaultSession=%s applies, persists, and echoes it", mode), func(t *testing.T) {
 			ts := newServer(t)
 			w := post(t, ts, mode)
@@ -397,11 +397,21 @@ func TestSettingsHandlerDefaultSession(t *testing.T) {
 		})
 	}
 
-	t.Run("an absent defaultSession is saved as quick", func(t *testing.T) {
+	t.Run("an absent defaultSession is saved as auto", func(t *testing.T) {
 		ts := newServer(t)
 		w := post(t, ts, "")
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-		assert.Equal(t, DefaultSessionMode(SESSION_MODE_QUICK), ts.Client.DefaultSession)
+		assert.Equal(t, DefaultSessionMode(SESSION_MODE_AUTO), ts.Client.DefaultSession)
+	})
+
+	t.Run("the alias persistent is saved as new", func(t *testing.T) {
+		ts := newServer(t)
+		w := post(t, ts, "persistent")
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		assert.Equal(t, DefaultSessionMode(SESSION_MODE_NEW), ts.Client.DefaultSession)
+		data, err := os.ReadFile(ts.ConfigFile)
+		require.NoError(t, err)
+		assert.Contains(t, string(data), "default-session: new")
 	})
 
 	t.Run("any other value is a 400 with a reason, and changes nothing", func(t *testing.T) {
@@ -418,10 +428,10 @@ func TestSettingsHandlerDefaultSession(t *testing.T) {
 
 	t.Run("GET reports it", func(t *testing.T) {
 		ts := newServer(t)
-		ts.Client.DefaultSession = SESSION_MODE_PERSISTENT
+		ts.Client.DefaultSession = SESSION_MODE_NEW
 		w := httptest.NewRecorder()
 		ts.settingsHandler(w, httptest.NewRequest(http.MethodGet, "/settings", nil))
 		require.Equal(t, http.StatusOK, w.Code)
-		assert.Contains(t, w.Body.String(), `"defaultSession":"persistent"`)
+		assert.Contains(t, w.Body.String(), `"defaultSession":"new"`)
 	})
 }

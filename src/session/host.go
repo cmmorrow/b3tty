@@ -71,7 +71,10 @@ type sessionHost struct {
 	rows     uint16
 	conns    map[*hostConn]struct{}
 	attached *hostConn
-	closing  bool
+	// detachedAt is when the attached connection last let go: a detach
+	// message, or its connection closing (a server that stopped or crashed).
+	detachedAt time.Time
+	closing    bool
 
 	wg sync.WaitGroup // accept loop and connection handlers
 }
@@ -220,6 +223,7 @@ func (c *hostConn) serve() {
 		delete(h.conns, c)
 		if h.attached == c {
 			h.attached = nil
+			h.detachedAt = time.Now()
 			h.sess.Detach()
 		}
 		h.mu.Unlock()
@@ -252,6 +256,7 @@ func (c *hostConn) serve() {
 			h.mu.Lock()
 			if h.attached == c {
 				h.attached = nil
+				h.detachedAt = time.Now()
 				h.sess.Detach()
 			}
 			h.mu.Unlock()
@@ -291,16 +296,17 @@ func (h *sessionHost) helloReply() HelloReplyMsg {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return HelloReplyMsg{
-		Version:   ProtocolVersion,
-		ID:        h.sess.ID(),
-		Nickname:  h.nickname,
-		Mode:      h.cfg.Mode,
-		Profile:   h.cfg.Profile,
-		PID:       h.cfg.PID,
-		Cols:      h.cols,
-		Rows:      h.rows,
-		CreatedAt: h.cfg.CreatedAt,
-		Attached:  h.attached != nil,
+		Version:    ProtocolVersion,
+		ID:         h.sess.ID(),
+		Nickname:   h.nickname,
+		Mode:       h.cfg.Mode,
+		Profile:    h.cfg.Profile,
+		PID:        h.cfg.PID,
+		Cols:       h.cols,
+		Rows:       h.rows,
+		CreatedAt:  h.cfg.CreatedAt,
+		Attached:   h.attached != nil,
+		DetachedAt: h.detachedAt,
 	}
 }
 

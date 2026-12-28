@@ -27,28 +27,30 @@ type TerminalClient struct {
 	// solid blocks at 25%, 50%, and 75% opacity instead of the font's
 	// dithered glyphs (see shade-swap.ts in the client).
 	TranslucentShades bool `yaml:"translucent-shades" json:"translucentShades"`
-	// DefaultSession is the kind of session a tab opens when its URL names
-	// none: quick (ends with the tab) or persistent (outlives it). Changing
-	// it affects only tabs opened afterwards.
+	// DefaultSession is what a tab opens when its URL names no session:
+	// quick, new (persistent) or auto (re-attach to the last detached
+	// persistent session). Changing it affects only tabs opened afterwards.
 	DefaultSession DefaultSessionMode `yaml:"default-session" json:"defaultSession"`
 }
 
-// DefaultSessionMode is the default-session setting: SESSION_MODE_QUICK or
-// SESSION_MODE_PERSISTENT. Its YAML decode rejects any other value, so a bad
-// one in conf.yaml fails with a line number like a wrong type does.
+// DefaultSessionMode is the default-session setting: SESSION_MODE_QUICK,
+// SESSION_MODE_NEW or SESSION_MODE_AUTO. Its YAML decode rejects any other
+// value, so a bad one in conf.yaml fails with a line number like a wrong type
+// does, and maps the alias persistent to new.
 type DefaultSessionMode string
 
-// UnmarshalYAML decodes a default-session value, accepting only quick or
-// persistent.
+// UnmarshalYAML decodes a default-session value, accepting only quick, new,
+// auto or the alias persistent (stored as new).
 func (m *DefaultSessionMode) UnmarshalYAML(value *yaml.Node) error {
 	var s string
 	if err := value.Decode(&s); err != nil {
 		return err
 	}
-	if !ValidateDefaultSession(s) {
-		return fmt.Errorf("line %d: default-session must be %q or %q, not %q", value.Line, SESSION_MODE_QUICK, SESSION_MODE_PERSISTENT, s)
+	mode, ok := NormalizeDefaultSession(s)
+	if !ok {
+		return fmt.Errorf("line %d: default-session must be %s, not %q", value.Line, DefaultSessionHelp, s)
 	}
-	*m = DefaultSessionMode(s)
+	*m = mode
 	return nil
 }
 
@@ -61,8 +63,17 @@ func NewTerminalClient(rows *int, columns *int, autoResize *bool, fontFamily *st
 		FontSize:          *fontSize,
 		Ligatures:         *ligatures,
 		TranslucentShades: *translucentShades,
-		DefaultSession:    DefaultSessionMode(*defaultSession),
+		DefaultSession:    MustNormalizeDefaultSession(*defaultSession),
 	}
+}
+
+// MustNormalizeDefaultSession is NormalizeDefaultSession for a value already
+// validated; an invalid one is kept as it is.
+func MustNormalizeDefaultSession(v string) DefaultSessionMode {
+	if mode, ok := NormalizeDefaultSession(v); ok {
+		return mode
+	}
+	return DefaultSessionMode(v)
 }
 
 type Server struct {

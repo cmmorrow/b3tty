@@ -224,8 +224,8 @@ export interface TerminalClient {
     columns: number;
     ligatures: boolean;
     translucentShades: boolean;
-    /** The kind of session a tab opens when its URL names none. */
-    defaultSession: SessionMode;
+    /** What a tab opens when its URL names no session. */
+    defaultSession: DefaultSessionMode;
 }
 
 export interface SettingsConfig {
@@ -263,6 +263,13 @@ export interface PaletteCommand {
 
 /** How long a session lives: a quick one ends with its tab, a persistent one outlives it. */
 export type SessionMode = "quick" | "persistent";
+
+/**
+ * The default-session setting: what a tab whose URL names no session opens. quick: a
+ * quick session; new: a new persistent session; auto: the most recently detached
+ * persistent session no tab is attached to, else a new persistent one.
+ */
+export type DefaultSessionMode = "quick" | "new" | "auto";
 
 /**
  * A session's state in the session list. not-responding and needs-old-version
@@ -343,7 +350,11 @@ export interface SessionsBroadcast {
  * - attached: sent before the replay. runToken (persistent sessions) is the current
  *   run token, for REST calls from a tab opened with only its session's token.
  *   altScreen is true when the replay leaves the alternate screen on.
- * - taken-over: another tab attached; the WebSocket closes next. Don't reconnect.
+ *   clientId names this connection, for the ?client= of a reconnect.
+ * - taken-over: another tab attached, or already had the session when this one tried
+ *   to reconnect; the WebSocket closes next. Don't reconnect.
+ * - unavailable: the session ended, or this tab's token isn't valid for it. Don't
+ *   reconnect.
  * - exited: the shell ended with code (-1 for a signal).
  * - disconnected: the server lost the session's host; it may still be running.
  */
@@ -359,8 +370,10 @@ export type SessionControl =
            */
           sessionToken?: string;
           altScreen?: boolean;
+          clientId?: string;
       }
     | { type: "session"; state: "taken-over" }
+    | { type: "session"; state: "unavailable" }
     | { type: "session"; state: "exited"; code: number }
     | { type: "session"; state: "disconnected" };
 
@@ -382,9 +395,11 @@ export function isSessionControl(val: unknown): val is SessionControl {
                 (r["session"] === undefined || isSessionInfo(r["session"])) &&
                 (r["runToken"] === undefined || typeof r["runToken"] === "string") &&
                 (r["sessionToken"] === undefined || typeof r["sessionToken"] === "string") &&
-                (r["altScreen"] === undefined || typeof r["altScreen"] === "boolean")
+                (r["altScreen"] === undefined || typeof r["altScreen"] === "boolean") &&
+                (r["clientId"] === undefined || typeof r["clientId"] === "string")
             );
         case "taken-over":
+        case "unavailable":
         case "disconnected":
             return true;
         case "exited":

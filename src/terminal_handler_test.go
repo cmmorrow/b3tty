@@ -327,7 +327,9 @@ func TestLogFirstSessionTiming(t *testing.T) {
 
 		logged := captureLog(func() { ts.logFirstSessionTiming() })
 
-		assert.Empty(t, logged)
+		// Not assert.Empty: the log is shared, so a session an earlier test
+		// left shutting down can still write to it.
+		assert.NotContains(t, logged, "websocket+pty established")
 	})
 
 	t.Run("logs only once even when called multiple times", func(t *testing.T) {
@@ -354,7 +356,7 @@ func TestLogFirstSessionTiming(t *testing.T) {
 func TestTerminalHandlerRealHost(t *testing.T) {
 	ts := newTestTerminalServer()
 	ts.Profiles["default"] = profile.Profile{Shell: "/bin/sh"}
-	ts.Client.DefaultSession = SESSION_MODE_PERSISTENT
+	ts.Client.DefaultSession = SESSION_MODE_NEW
 	ts.Sessions = sessiontest.NewTestManager(t, sessiontest.RealHostSpawner(t))
 	wsURL := newWSTestServer(t, ts)
 	conn, ch, _, err := dialAndRead(t, wsURL, nil)

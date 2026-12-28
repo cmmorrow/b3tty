@@ -167,24 +167,24 @@ func TestNotifyRunningServerDefaultSession(t *testing.T) {
 	got := runningServer(t, "lock-token")
 	notifyRunningServer(
 		src.NewSettingsServerConfig(8080, false, false, "hover"),
-		src.TerminalClient{FontSize: 14, Rows: 24, Columns: 80, DefaultSession: src.SESSION_MODE_PERSISTENT},
+		src.TerminalClient{FontSize: 14, Rows: 24, Columns: 80, DefaultSession: src.SESSION_MODE_NEW},
 	)
 	var body struct {
 		Terminal map[string]any `json:"terminal"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(got.Form.Get("body")), &body))
-	assert.Equal(t, "persistent", body.Terminal["defaultSession"])
+	assert.Equal(t, "new", body.Terminal["defaultSession"])
 }
 
 func TestSettingsSetDefaultSessionFlag(t *testing.T) {
 	flag := settingsSetCmd.Flags().Lookup("default-session")
 	require.NotNil(t, flag)
 	assert.Equal(t, src.DEFAULT_SESSION_MODE, flag.DefValue)
-	require.NoError(t, settingsSetCmd.Flags().Set("default-session", "persistent"))
+	require.NoError(t, settingsSetCmd.Flags().Set("default-session", "new"))
 	t.Cleanup(func() {
 		_ = settingsSetCmd.Flags().Set("default-session", src.DEFAULT_SESSION_MODE)
 		settingsSetCmd.Flags().Lookup("default-session").Changed = false
 	})
 	assert.True(t, anySettingFlagChanged(settingsSetCmd), "--default-session alone is a setting to save")
-	assert.Equal(t, "persistent", setDefaultSession)
+	assert.Equal(t, "new", setDefaultSession)
 }

@@ -139,8 +139,13 @@ func (o *wsOutput) send(p []byte) error {
 //     on a persistent session that authenticated with the run token (one
 //     this /ws created, or one opened from the session manager) also gets
 //     the session's own token, for its URL.
-//   - "taken-over": another tab attached to the session; the WebSocket
-//     closes next, and the tab must not reconnect on its own.
+//   - "taken-over": another tab attached to the session, or already had it
+//     when this one tried to reconnect; the WebSocket closes next, and the
+//     tab must not reconnect on its own.
+//   - "unavailable": the session the tab named has ended, or its token isn't
+//     valid; the WebSocket closes next, and retrying can't help. It is the
+//     only message sent, and the only one a request without a valid token
+//     gets (refuseUnavailable).
 //   - "exited": the shell ended, with its exit code (-1 for a signal).
 //   - "disconnected": the server lost its connection to the session's
 //     host; the session may still be running and can be re-attached.
@@ -151,7 +156,7 @@ type sessionControl struct {
 	RunToken string        `json:"runToken,omitempty"`
 	// SessionToken is the session's own token, on "attached" to a persistent
 	// session only when the tab authenticated with the run token (including
-	// a session this /ws created for default-session: persistent): the tab
+	// a session default-session opened): the tab
 	// puts it in its URL in place of the run token, which changes on every
 	// restart. A tab that came with the session's token already has it.
 	SessionToken string `json:"sessionToken,omitempty"`
@@ -160,6 +165,10 @@ type sessionControl struct {
 	// holds the sequence that did (it was trimmed off the buffer's front).
 	AltScreen bool `json:"altScreen,omitempty"`
 	Code      *int `json:"code,omitempty"`
+	// ClientID names this connection, on "attached". A tab that reconnects
+	// sends it back as ?client=, so the server can tell its dropped
+	// connection from another tab's.
+	ClientID string `json:"clientId,omitempty"`
 }
 
 // writeControl sends msg to client as a JSON text message, holding the
@@ -178,14 +187,54 @@ func writeControl(client *wsClient, msg any) {
 	}
 }
 
+// refuseUnavailable answers a /ws naming a session that is gone, or giving a
+// token that isn't valid for it. It says so over an upgraded WebSocket,
+// because a browser hides a failed upgrade's status from the page, which would
+// take it for a server that is down and keep retrying. Both cases get the same
+// answer, so it doesn't tell someone without a token which sessions exist. The
+// connection is never added to WSClients, so it gets no broadcasts.
+func refuseUnavailable(w http.ResponseWriter, r *http.Request) {
+	ws, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		logger.Errorf("upgrader error: %v", err)
+		return
+	}
+	defer ws.Close()
+	writeControl(&wsClient{conn: ws}, sessionControl{Type: "session", State: "unavailable"})
+}
+
+// restoreSession is default-session auto: it attaches clientID to the most
+// recently used persistent session that no tab is attached to, and reports
+// false if there is none. It never takes a session over: one that another
+// tab attaches to first is skipped for the next.
+func (ts *TerminalServer) restoreSession(clientID string, out *wsOutput, onTakeover func()) (sess session.Session, info session.Info, replay []byte, altScreen bool, ok bool) {
+	for _, c := range ts.Sessions.RestoreCandidates() {
+		replay, altScreen, err := ts.Sessions.AttachDetached(c.ID, clientID, out, onTakeover)
+		if err != nil {
+			if !errors.Is(err, session.ErrAttached) && !errors.Is(err, session.ErrNotFound) {
+				logger.Warnf("session %s: re-attach: %v", c.ID, err)
+			}
+			continue
+		}
+		sess, info, found := ts.Sessions.Get(c.ID)
+		if !found {
+			// It ended just after attaching; try the next.
+			continue
+		}
+		return sess, info, replay, altScreen, true
+	}
+	return nil, session.Info{}, nil, false, false
+}
+
 // terminalHandler upgrades the HTTP connection to a WebSocket and bridges it
 // to a Session from ts.Sessions (normally in a session host process).
 //
 // Without ?session=, it creates a session running the active profile's
 // shell under a pty sized to the "cols"/"rows" query parameters (falling
 // back to DEFAULT_COLS/DEFAULT_ROWS via parseSizeParams): a quick one, which
-// closing the WebSocket kills, or with default-session: persistent a
-// persistent one, which closing the WebSocket only detaches. ?mode=quick
+// closing the WebSocket kills, or with default-session new a persistent
+// one, which closing the WebSocket only detaches. With auto, it first tries
+// to re-attach to a detached session (restoreSession). ?mode=quick
 // forces a quick session whatever the setting says (the Session menu's New
 // Quick Session); it is the only mode the parameter takes.
 //
@@ -193,6 +242,10 @@ func writeControl(client *wsClient, msg any) {
 // taking it over from any tab already attached, and resizes it to
 // cols/rows when both are given. Closing the WebSocket only detaches it.
 // The request may carry the session's own token instead of the run token.
+// With &reconnect=1 (a tab retrying after its connection dropped, not a page
+// load or Re-attach) it never takes over from another tab: the tab is told
+// "taken-over" instead. &client= names the tab's dropped connection, which
+// it may replace.
 //
 // Session output goes to the WebSocket through wsOutput, after the
 // "attached" control message and the replay; a goroutine forwards
@@ -206,6 +259,10 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 	// port could open a shell.
 	if !ts.pageTokenValid(r) {
 		logger.Warnf("%s %s: forbidden: invalid or missing token", r.Method, r.URL.Path)
+		if r.URL.Query().Get("session") != "" && !ts.Sessions.Closed() {
+			refuseUnavailable(w, r)
+			return
+		}
 		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 		return
 	}
@@ -224,7 +281,8 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	// An attach is checked before the upgrade too, so a bad one is an HTTP
-	// error with a reason rather than a WebSocket that closes at once.
+	// error with a reason rather than a WebSocket that closes at once, except
+	// for a session that is gone, which the tab must be told (refuseUnavailable).
 	attachID := ""
 	if name := query.Get("session"); name != "" {
 		id, ok := ts.Sessions.Resolve(name)
@@ -233,8 +291,13 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 			_, info, ok = ts.Sessions.Get(id)
 		}
 		switch {
+		case !ok && ts.Sessions.Pending(name):
+			// The tab sees a failed connection and tries again.
+			http.Error(w, "the session is reconnecting; try again", http.StatusServiceUnavailable)
+			return
 		case !ok:
-			http.Error(w, fmt.Sprintf("no running session is named %q", name), http.StatusNotFound)
+			logger.Debugf("no running session is named %q", name)
+			refuseUnavailable(w, r)
 			return
 		case info.Mode != session.ModePersistent:
 			http.Error(w, "a quick session belongs to its own tab and can't be attached", http.StatusConflict)
@@ -264,6 +327,27 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 		ts.WSClientsMu.Unlock()
 	}()
 
+	// takenOver is closed if another client attaches to the session. The
+	// session lives on with the other client, so this handler must neither
+	// kill nor detach it.
+	takenOver := make(chan struct{})
+	var takeoverOnce sync.Once
+	onTakeover := func() { takeoverOnce.Do(func() { close(takenOver) }) }
+	wasTakenOver := func() bool {
+		select {
+		case <-takenOver:
+			return true
+		default:
+			return false
+		}
+	}
+	clientID, err := session.NewID()
+	if err != nil {
+		logger.Errorf("client id: %v", err)
+		return
+	}
+	out := newWSOutput(client)
+
 	spawnStart := time.Now()
 	var sess session.Session
 	var info session.Info
@@ -271,36 +355,51 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 	// default-session setting), whose own token the tab then gets so its URL
 	// can name the session and outlive the run token.
 	created := false
+	// restored is set when default-session auto re-attached this tab to a
+	// detached session; it is then already attached, with replay and
+	// altScreen.
+	restored := false
+	var replay []byte
+	var altScreen bool
 	if attachID == "" {
 		ts.StateMu.RLock()
 		profileName := ts.ProfileName
 		profile := ts.Profiles[profileName]
-		mode := session.ModeQuick
-		if !forceQuick && ts.Client != nil && ts.Client.DefaultSession == SESSION_MODE_PERSISTENT {
-			mode = session.ModePersistent
+		defaultMode := DefaultSessionMode(DEFAULT_SESSION_MODE)
+		if ts.Client != nil && ts.Client.DefaultSession != "" {
+			defaultMode = ts.Client.DefaultSession
 		}
 		ts.StateMu.RUnlock()
 
-		opts := session.CreateOptions{
-			Mode:        mode,
-			ProfileName: profileName,
-			Profile:     profile,
-			Cols:        orgCols,
-			Rows:        orgRows,
+		if !forceQuick && defaultMode == SESSION_MODE_AUTO {
+			sess, info, replay, altScreen, restored = ts.restoreSession(clientID, out, onTakeover)
 		}
-		info, sess, err = ts.Sessions.Create(opts)
-		if err != nil && mode == session.ModePersistent {
-			// A persistent session needs its own host; the tab still gets a
-			// shell, as a quick session, which runs in the server.
-			logger.Warnf("start persistent session: %v; opening a quick session instead", err)
-			opts.Mode = session.ModeQuick
+		if !restored {
+			mode := session.ModeQuick
+			if !forceQuick && defaultMode != SESSION_MODE_QUICK {
+				mode = session.ModePersistent
+			}
+			opts := session.CreateOptions{
+				Mode:        mode,
+				ProfileName: profileName,
+				Profile:     profile,
+				Cols:        orgCols,
+				Rows:        orgRows,
+			}
 			info, sess, err = ts.Sessions.Create(opts)
+			if err != nil && mode == session.ModePersistent {
+				// A persistent session needs its own host; the tab still gets a
+				// shell, as a quick session, which runs in the server.
+				logger.Warnf("start persistent session: %v; opening a quick session instead", err)
+				opts.Mode = session.ModeQuick
+				info, sess, err = ts.Sessions.Create(opts)
+			}
+			if err != nil {
+				logger.Errorf("start session: %v", err)
+				return
+			}
+			created = info.Mode == session.ModePersistent
 		}
-		if err != nil {
-			logger.Errorf("start session: %v", err)
-			return
-		}
-		created = info.Mode == session.ModePersistent
 	} else {
 		var ok bool
 		if sess, info, ok = ts.Sessions.Get(attachID); !ok {
@@ -310,28 +409,6 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 	}
 	persistent := info.Mode == session.ModePersistent
 
-	// takenOver is closed if another client attaches to the session. The
-	// session lives on with the other client, so this handler must neither
-	// kill nor detach it.
-	takenOver := make(chan struct{})
-	var takeoverOnce sync.Once
-	wasTakenOver := func() bool {
-		select {
-		case <-takenOver:
-			return true
-		default:
-			return false
-		}
-	}
-
-	clientID, err := session.NewID()
-	if err != nil {
-		logger.Errorf("client id: %v", err)
-		if !persistent {
-			_ = sess.Kill()
-		}
-		return
-	}
 	defer func() {
 		switch {
 		case wasTakenOver():
@@ -342,15 +419,23 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 			_ = sess.Kill()
 		}
 	}()
-	out := newWSOutput(client)
-	replay, altScreen, err := ts.Sessions.AttachScreen(info.ID, clientID, out, func() {
-		takeoverOnce.Do(func() { close(takenOver) })
-	})
-	if err != nil {
-		logger.Errorf("attach session: %v", err)
-		return
+	if !restored {
+		if attachID != "" && query.Get("reconnect") == "1" {
+			replay, altScreen, err = ts.Sessions.Reattach(info.ID, clientID, query.Get("client"), out, onTakeover)
+		} else {
+			replay, altScreen, err = ts.Sessions.AttachScreen(info.ID, clientID, out, onTakeover)
+		}
+		if errors.Is(err, session.ErrAttached) {
+			logger.Debugf("session %s: another tab has it; not taking it back on a reconnect", info.ID)
+			writeControl(client, sessionControl{Type: "session", State: "taken-over"})
+			return
+		}
+		if err != nil {
+			logger.Errorf("attach session: %v", err)
+			return
+		}
 	}
-	attached := sessionControl{Type: "session", State: "attached", AltScreen: altScreen}
+	attached := sessionControl{Type: "session", State: "attached", AltScreen: altScreen, ClientID: clientID}
 	if _, cur, ok := ts.Sessions.Get(info.ID); ok {
 		j := session.NewJSON(cur)
 		attached.Session = &j
@@ -375,7 +460,10 @@ func (ts *TerminalServer) terminalHandler(w http.ResponseWriter, r *http.Request
 		where = "in-process session"
 	}
 	verb := "started and attached"
-	if attachID != "" {
+	switch {
+	case restored:
+		verb = "re-attached (default-session auto)"
+	case attachID != "":
 		verb = "attached"
 	}
 	logger.Debugf("session %s: %s %s in %dms", info.ID, where, verb, time.Since(spawnStart).Milliseconds())

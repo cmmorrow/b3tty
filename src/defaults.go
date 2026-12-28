@@ -19,12 +19,18 @@ const DEFAULT_LIGATURES = false
 // (usually dithered) until the user turns on terminal.translucent-shades.
 const DEFAULT_TRANSLUCENT_SHADES = false
 
-// The values of terminal.default-session: the kind of session a tab opens
-// when its URL names none. Quick keeps the behavior from before sessions
-// could persist.
+// The values of terminal.default-session: what a tab opens when its URL
+// names no session. Quick opens a quick session, new a new persistent one,
+// and auto re-attaches to the most recently detached persistent session
+// that no tab is attached to, or else opens a new persistent one.
 const SESSION_MODE_QUICK = "quick"
-const SESSION_MODE_PERSISTENT = "persistent"
-const DEFAULT_SESSION_MODE = SESSION_MODE_QUICK
+const SESSION_MODE_NEW = "new"
+const SESSION_MODE_AUTO = "auto"
+const DEFAULT_SESSION_MODE = SESSION_MODE_AUTO
+
+// sessionModePersistentAlias is accepted for new, the name it had before
+// auto existed, so older config files still load. It is not documented.
+const sessionModePersistentAlias = "persistent"
 const DEFAULT_PROFILE_NAME = "default"
 const DEFAULT_SHOW_MENUBAR = "hover"
 const SHOW_MENUBAR_HOVER = "hover"

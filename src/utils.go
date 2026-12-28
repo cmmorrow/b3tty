@@ -240,8 +240,25 @@ func ValidateShowMenubar(v string) bool {
 
 // ValidateDefaultSession reports whether v is a valid default-session value.
 func ValidateDefaultSession(v string) bool {
-	return v == SESSION_MODE_QUICK || v == SESSION_MODE_PERSISTENT
+	_, ok := NormalizeDefaultSession(v)
+	return ok
 }
+
+// NormalizeDefaultSession returns the default-session value v names, mapping
+// the undocumented alias persistent to new, and whether v is valid.
+func NormalizeDefaultSession(v string) (DefaultSessionMode, bool) {
+	switch v {
+	case SESSION_MODE_QUICK, SESSION_MODE_NEW, SESSION_MODE_AUTO:
+		return DefaultSessionMode(v), true
+	case sessionModePersistentAlias:
+		return SESSION_MODE_NEW, true
+	}
+	return "", false
+}
+
+// DefaultSessionHelp lists the documented default-session values, for
+// error messages.
+const DefaultSessionHelp = "quick, new or auto"
 
 // OpenBrowser attempts to open url in the system default browser using the
 // appropriate OS command. It returns an error if the command fails or the

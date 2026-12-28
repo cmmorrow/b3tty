@@ -40,6 +40,7 @@ import {
     initialConnectionState,
     nudgedSize,
     parseSessionParams,
+    isReconnect,
     reconnectDelay,
     replayStartsInAltScreen,
     sessionSearch,
@@ -226,7 +227,9 @@ export function buildTermOptions(
  * run token, or for a persistent tab its session's own token. session, when given,
  * attaches to that persistent session instead of starting a quick one. Without it,
  * the page's mode (mode=quick, from New Quick Session) is carried over too, so the
- * tab opens a quick session whatever the default-session setting says.
+ * tab opens a quick session whatever the default-session setting says. reconnect
+ * marks an attach the tab retries on its own, which must not take the session over;
+ * its client is the tab's dropped connection, if it ever attached.
  */
 export function buildWsUrl(
     wsProtocol: string,
@@ -235,7 +238,8 @@ export function buildWsUrl(
     cols: number,
     rows: number,
     search = "",
-    session?: string
+    session?: string,
+    reconnect?: { client?: string }
 ): URL {
     if (!isValidWsProtocol(wsProtocol)) throw new Error(`Invalid WebSocket protocol: "${wsProtocol}"`);
     if (!isValidUri(uri)) throw new Error(`Invalid URI: "${uri}"`);
@@ -249,6 +253,10 @@ export function buildWsUrl(
     const mode = params.get("mode");
     if (session) url.searchParams.set("session", session);
     else if (mode) url.searchParams.set("mode", mode);
+    if (session && reconnect) {
+        url.searchParams.set("reconnect", "1");
+        if (reconnect.client) url.searchParams.set("client", reconnect.client);
+    }
     return url;
 }
 
@@ -259,7 +267,7 @@ export function buildWsUrl(
  * fully parsed and rendered the data — used by debug timing to mark the end of a round-trip.
  * Text messages are JSON control messages, dispatched by type to onSettings, onTheme
  * (whose name is "" when the server switched to no theme), onThemes, onSession (the
- * tab's own session: attached, taken-over, exited, disconnected) and onSessions (the
+ * tab's own session: attached, taken-over, unavailable, exited, disconnected) and onSessions (the
  * session list broadcast).
  */
 export function handleSocketMessage(
@@ -801,7 +809,7 @@ export function newTabSearch(search: string, runToken: string | null, set: Recor
 
 /**
  * The URL of a new tab on a quick session (New Quick Session): mode=quick makes /ws
- * open a quick one even when default-session is persistent. Its token is the run
+ * open a quick one whatever default-session says. Its token is the run
  * token, as any quick tab's is.
  */
 export function quickSessionUrl(search: string, runToken: string | null): string {
@@ -1294,6 +1302,8 @@ export async function main(config: TermConfig): Promise<void> {
     // The session's own token from "attached", when this tab's /ws authenticated
     // with the run token; it replaces the run token in the URL.
     let sessionToken: string | undefined;
+    // The server's id for this tab's last attached connection, sent on a reconnect.
+    let clientId: string | undefined;
     // The session this tab is attached to (quick or persistent), for the session
     // manager, which marks it and won't attach to it.
     let currentSession: string | null = null;
@@ -1340,6 +1350,7 @@ export async function main(config: TermConfig): Promise<void> {
             case "attached":
                 if (msg.runToken) setApiToken(msg.runToken);
                 sessionToken = msg.sessionToken;
+                clientId = msg.clientId;
                 if (msg.session) {
                     currentSession = msg.session.id;
                     sessionManager?.setCurrent(currentSession);
@@ -1354,6 +1365,8 @@ export async function main(config: TermConfig): Promise<void> {
                 return;
             case "taken-over":
                 return dispatch({ type: "taken-over" });
+            case "unavailable":
+                return dispatch({ type: "unavailable" });
             case "exited":
                 return dispatch({ type: "exited", code: msg.code });
             case "disconnected":
@@ -1373,7 +1386,8 @@ export async function main(config: TermConfig): Promise<void> {
             term.cols,
             term.rows,
             window.location.search,
-            conn.persistent ? conn.session : undefined
+            conn.persistent ? conn.session : undefined,
+            isReconnect(conn) ? { client: clientId } : undefined
         );
         const ws = new WebSocket(wsUrl);
         ws.binaryType = "arraybuffer";
@@ -1455,10 +1469,10 @@ export async function main(config: TermConfig): Promise<void> {
             document.title = sessionTitle(conn.nickname, pageTitle);
         }
         if (acceptsInput(conn) !== acceptsInput(prev)) setTerminalActive(term, acceptsInput(conn));
-        if (conn.phase === "ended" || conn.phase === "closed") {
+        if (conn.phase === "ended" || conn.phase === "closed" || conn.phase === "unavailable") {
             listenerController.abort();
             disableCursor(term);
-            term.writeln("[exited]");
+            term.writeln(conn.phase === "unavailable" ? "[session unavailable]" : "[exited]");
         }
         render();
     }

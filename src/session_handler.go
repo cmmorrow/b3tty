@@ -294,7 +294,11 @@ func (ts *TerminalServer) sessionTokenValid(name, token string) bool {
 		return false
 	}
 	id, ok := ts.Sessions.Resolve(name)
-	return ok && ts.Sessions.ValidSessionToken(id, token)
+	if !ok {
+		// It may be out of the list while its host is dialed again.
+		id = name
+	}
+	return ts.Sessions.ValidSessionToken(id, token)
 }
 
 // pageTokenValid is the token check for / and /ws: the run token, or the

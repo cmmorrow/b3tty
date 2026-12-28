@@ -74,6 +74,9 @@ func newTestTerminalServer() *TerminalServer {
 		Columns:    80,
 		FontFamily: "monospace",
 		FontSize:   14,
+		// Quick, so a /ws that names no session opens one tied to its tab,
+		// as most handler tests expect; default-session tests set it.
+		DefaultSession: SESSION_MODE_QUICK,
 	}
 	server := &Server{
 		URL: url.URL{Scheme: "http", Host: "localhost:8080"},

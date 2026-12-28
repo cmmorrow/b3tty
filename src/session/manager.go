@@ -31,6 +31,9 @@ var (
 	ErrNicknameTaken = errors.New("nickname is already used by a running session")
 	// ErrManagerClosed is returned by Create after Shutdown.
 	ErrManagerClosed = errors.New("session manager is shut down")
+	// ErrAttached is the error of an attach that won't take over
+	// (AttachDetached, Reattach) for a session another client has.
+	ErrAttached = errors.New("a client is attached to the session")
 )
 
 // ManagerOptions configures NewManager. The server sets
@@ -63,8 +66,11 @@ type Manager struct {
 
 	mu       sync.Mutex
 	sessions map[string]*managedSession
-	closed   bool
-	onChange func()
+	// redialing holds the tokens, by id, of sessions out of the list while
+	// reconnect dials their host again.
+	redialing map[string]string
+	closed    bool
+	onChange  func()
 
 	// changed wakes the goroutine OnChange starts. It holds at most one
 	// pending wake-up, so a burst of changes runs onChange once or twice,
@@ -106,11 +112,23 @@ type Info struct {
 	Socket    string
 	PID       int
 	CreatedAt time.Time
+	// DetachedAt is when a tab last detached, zero if none has (see
+	// LastUsed).
+	DetachedAt time.Time
 	// Cols and Rows are the pty's size, as last set through the manager.
 	Cols, Rows uint16
 	// State is attached or detached, or for a session whose host can only
 	// be killed, not-responding or needs-old-version.
 	State State
+}
+
+// LastUsed is when the session was last in use: when a tab last detached,
+// or for one never detached, when it was created.
+func (i Info) LastUsed() time.Time {
+	if i.DetachedAt.IsZero() {
+		return i.CreatedAt
+	}
+	return i.DetachedAt
 }
 
 // CreateOptions describes a session for Create.
@@ -140,7 +158,7 @@ func NewManager(opts ManagerOptions) *Manager {
 	if opts.PollInterval <= 0 {
 		opts.PollInterval = UNREACHABLE_POLL_INTERVAL
 	}
-	return &Manager{opts: opts, sessions: make(map[string]*managedSession), changed: make(chan struct{}, 1)}
+	return &Manager{opts: opts, sessions: make(map[string]*managedSession), redialing: make(map[string]string), changed: make(chan struct{}, 1)}
 }
 
 // OnChange sets f to run whenever the session list changes: a session is
@@ -369,21 +387,26 @@ func (m *Manager) watch(id string, ms *managedSession) {
 	defer close(ms.removed)
 	sess := ms.sess
 	<-sess.Done()
-	m.mu.Lock()
-	if cur, ok := m.sessions[id]; ok && cur == ms {
-		delete(m.sessions, id)
-	}
-	info := ms.info
-	closed := m.closed
-	m.mu.Unlock()
-	defer m.notify()
-
 	ended := true
 	dropped := false
 	if rs, ok := sess.(*Remote); ok {
 		ended = rs.GotExited()
 		dropped = !ended && !rs.wasClosed()
 	}
+	m.mu.Lock()
+	info := ms.info
+	closed := m.closed
+	redial := dropped && !closed && info.Mode != ModeQuick
+	if cur, ok := m.sessions[id]; ok && cur == ms {
+		delete(m.sessions, id)
+	}
+	if redial {
+		// In the same step as the removal, so Pending never misses it.
+		m.redialing[id] = ms.token
+	}
+	m.mu.Unlock()
+	defer m.notify()
+
 	switch {
 	case ended:
 		code := fmt.Sprint(sess.ExitCode())
@@ -397,10 +420,13 @@ func (m *Manager) watch(id string, ms *managedSession) {
 	case info.Mode == ModeQuick:
 		// A quick session runs in the server and has no host to keep.
 		logger.Debugf("session %s: quick session closed", id)
-	case dropped && !closed:
+	case redial:
 		// The connection broke but the host may still be running: dial it
 		// again, or list it as kill-only, so it never goes unlisted.
 		m.reconnect(info, ms.token)
+		m.mu.Lock()
+		delete(m.redialing, id)
+		m.mu.Unlock()
 		return
 	default:
 		logger.Debugf("session %s: disconnected from its host; keeping its registry file", id)
@@ -433,15 +459,28 @@ func (m *Manager) Get(id string) (Session, Info, bool) {
 }
 
 // SessionToken returns persistent session id's own token, which its URL
-// carries. Quick sessions have none.
+// carries. Quick sessions have none. A session whose host is being dialed
+// again still has its token.
 func (m *Manager) SessionToken(id string) (string, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	ms, ok := m.sessions[id]
-	if !ok || ms.token == "" {
-		return "", false
+	token := m.redialing[id]
+	if ms, ok := m.sessions[id]; ok {
+		token = ms.token
 	}
-	return ms.token, true
+	return token, token != ""
+}
+
+// Pending reports whether a session Get or Resolve didn't find may still be
+// back: its host is being dialed again, it came back meanwhile, or the
+// manager is shut down, which leaves persistent sessions running. If not,
+// session id is gone for good.
+func (m *Manager) Pending(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, live := m.sessions[id]
+	_, redialing := m.redialing[id]
+	return m.closed || live || redialing
 }
 
 // ValidSessionToken reports whether token is session id's own token,
@@ -538,12 +577,58 @@ func (m *Manager) Attach(id, clientID string, w io.Writer, onTakeover func()) ([
 // AttachScreen is Attach that also reports whether the replay left the
 // alternate screen on, for sessions that know (false for the rest).
 func (m *Manager) AttachScreen(id, clientID string, w io.Writer, onTakeover func()) (replay []byte, altScreen bool, err error) {
+	return m.attachScreen(id, clientID, w, onTakeover, nil)
+}
+
+// AttachDetached is AttachScreen for a session no client is attached to:
+// it fails with ErrAttached rather than take the session over. The check
+// and the attach are one step, so two callers can't both get the session.
+func (m *Manager) AttachDetached(id, clientID string, w io.Writer, onTakeover func()) (replay []byte, altScreen bool, err error) {
+	return m.Reattach(id, clientID, "", w, onTakeover)
+}
+
+// Reattach is AttachDetached for a client reconnecting after its connection
+// dropped: it may also replace previous, its own earlier client id, which is
+// still attached if the server hasn't noticed the drop yet.
+func (m *Manager) Reattach(id, clientID, previous string, w io.Writer, onTakeover func()) (replay []byte, altScreen bool, err error) {
+	return m.attachScreen(id, clientID, w, onTakeover, func(current string) bool {
+		return current == "" || current == previous
+	})
+}
+
+// RestoreCandidates lists the sessions a tab can re-attach to without
+// taking one over: persistent, detached and not kill-only, most recently
+// used (LastUsed) first.
+func (m *Manager) RestoreCandidates() []Info {
+	var list []Info
+	for _, info := range m.List() {
+		if info.Mode == ModePersistent && info.State == StateDetached {
+			list = append(list, info)
+		}
+	}
+	sort.SliceStable(list, func(i, j int) bool {
+		return list[i].LastUsed().After(list[j].LastUsed())
+	})
+	return list
+}
+
+// attachScreen attaches clientID, unless mayReplace is set and says no to the
+// client now attached ("" for none), which fails with ErrAttached.
+func (m *Manager) attachScreen(id, clientID string, w io.Writer, onTakeover func(), mayReplace func(current string) bool) (replay []byte, altScreen bool, err error) {
 	ms, err := m.get(id)
 	if err != nil {
 		return nil, false, err
 	}
 	ms.attachMu.Lock()
 	defer ms.attachMu.Unlock()
+	if mayReplace != nil {
+		m.mu.Lock()
+		current := ms.info.ClientID
+		m.mu.Unlock()
+		if !mayReplace(current) {
+			return nil, false, ErrAttached
+		}
+	}
 	if sa, ok := ms.sess.(screenAttacher); ok {
 		replay, altScreen, err = sa.AttachScreen(w)
 	} else {
@@ -576,6 +661,7 @@ func (m *Manager) Detach(id, clientID string) {
 	ours := ms.info.ClientID == clientID
 	if ours {
 		ms.info.ClientID, ms.onTakeover = "", nil
+		ms.info.DetachedAt = time.Now()
 	}
 	m.mu.Unlock()
 	if ours {

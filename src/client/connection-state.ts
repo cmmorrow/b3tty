@@ -8,8 +8,8 @@
  * setting says. A quick one connects once: its WebSocket closing ends it, as it
  * always has. A persistent one, like a tab opened with ?session=, is a persistent
  * tab from its first attach. A persistent tab reconnects on its own after an
- * unexpected drop, except after a take-over, where reconnecting would take the
- * session back from the other tab: that waits for the user's Re-attach.
+ * unexpected drop, but never takes the session back from a tab that attached to it
+ * meanwhile (isReconnect): like any take-over, that waits for the user's Re-attach.
  */
 import type { SessionInfo } from "./types.ts";
 
@@ -19,11 +19,13 @@ import type { SessionInfo } from "./types.ts";
  * - reconnecting: a persistent tab's WebSocket dropped; a retry is scheduled.
  * - taken-over: another tab attached to the session. Only Re-attach leaves it.
  * - ended: the shell exited (exitCode, -1 for a signal).
+ * - unavailable: the server is up, but the session has ended or the tab's link to it
+ *   isn't valid, so there is nothing to retry.
  * - disconnected: a persistent tab gave up reconnecting. Re-attach tries again.
  * - closed: a quick tab's WebSocket closed without an exit code.
  */
 export type ConnectionPhase =
-    "connecting" | "attached" | "reconnecting" | "taken-over" | "ended" | "disconnected" | "closed";
+    "connecting" | "attached" | "reconnecting" | "taken-over" | "unavailable" | "ended" | "disconnected" | "closed";
 
 export interface ConnectionState {
     phase: ConnectionPhase;
@@ -45,6 +47,7 @@ export interface ConnectionState {
 export type ConnectionAction =
     | { type: "attached"; session?: SessionInfo }
     | { type: "taken-over" }
+    | { type: "unavailable" }
     | { type: "exited"; code: number }
     | { type: "host-lost" }
     | { type: "socket-closed"; clean: boolean }
@@ -85,7 +88,7 @@ export function connectionReducer(state: ConnectionState, action: ConnectionActi
             if (state.phase !== "connecting") return state;
             const s = action.session;
             // A tab that named no session becomes persistent when the server opened
-            // a persistent one for it (default-session: persistent).
+            // or re-attached a persistent one for it (default-session: new or auto).
             const persistent = state.persistent || s?.mode === "persistent";
             return {
                 ...state,
@@ -98,7 +101,12 @@ export function connectionReducer(state: ConnectionState, action: ConnectionActi
             };
         }
         case "taken-over":
-            return state.phase === "attached" ? { ...state, phase: "taken-over" } : state;
+            // While connecting, it answers a reconnect: another tab got there first.
+            return state.phase === "attached" || state.phase === "connecting"
+                ? { ...state, phase: "taken-over" }
+                : state;
+        case "unavailable":
+            return state.phase === "connecting" ? { ...state, phase: "unavailable" } : state;
         case "exited":
             return live(state.phase) ? { ...state, phase: "ended", exitCode: action.code } : state;
         case "host-lost":
@@ -130,6 +138,14 @@ export function connectionReducer(state: ConnectionState, action: ConnectionActi
  */
 export function reconnectDelay(attempt: number): number {
     return Math.min(500 * 2 ** Math.max(0, attempt - 1), 15_000);
+}
+
+/**
+ * Whether the connection being opened is the tab retrying on its own, rather than a
+ * page load, Re-attach or Retry, which may take the session over from another tab.
+ */
+export function isReconnect(state: ConnectionState): boolean {
+    return state.persistent && state.phase === "connecting" && state.attempt > 0;
 }
 
 /** The session and token a persistent tab's URL carries, or null for a quick tab. */
@@ -256,6 +272,11 @@ export function connectionView(state: ConnectionState): ConnectionView {
                     dismissable: false,
                 },
             };
+        case "unavailable":
+            return {
+                badge: null,
+                dialog: { message: "This session has ended, or its link is no longer valid." },
+            };
         case "ended":
             return { badge: null, dialog: { message: exitMessage(state.exitCode) } };
         case "disconnected":
@@ -264,7 +285,7 @@ export function connectionView(state: ConnectionState): ConnectionView {
                 dialog: {
                     message: state.hostLost
                         ? "Lost the connection to the session's host. It may have stopped responding."
-                        : "Couldn't reconnect. The server may be down, or the session may have ended.",
+                        : "Couldn't reconnect. The server may be down.",
                     action: "Retry",
                     dismissable: false,
                 },

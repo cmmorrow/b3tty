@@ -512,6 +512,17 @@ describe("buildWsUrl", () => {
         expect(url.searchParams.get("mode")).toBe("quick");
     });
 
+    it("marks a reconnect and names the dropped connection", () => {
+        const url = buildWsUrl("ws", "localhost", 8080, 80, 24, "?token=abc", "s1", { client: "c1" });
+        expect(url.searchParams.get("reconnect")).toBe("1");
+        expect(url.searchParams.get("client")).toBe("c1");
+        const never = buildWsUrl("ws", "localhost", 8080, 80, 24, "?token=abc", "s1", {});
+        expect(never.searchParams.get("reconnect")).toBe("1");
+        expect(never.searchParams.has("client")).toBe(false);
+        const load = buildWsUrl("ws", "localhost", 8080, 80, 24, "?token=abc", "s1");
+        expect(load.searchParams.has("reconnect")).toBe(false);
+    });
+
     it("drops the page's mode when attaching to a session", () => {
         const url = buildWsUrl("ws", "localhost", 8080, 80, 24, "?mode=quick&token=abc", "s1");
         expect(url.searchParams.get("mode")).toBeNull();

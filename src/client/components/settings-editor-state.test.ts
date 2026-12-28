@@ -79,11 +79,13 @@ describe("reduceSettingsEditor", () => {
 
     test("changing New Tabs Open can be saved without a restart and is sent on save", () => {
         expect(run(OPENED).form.defaultSession).toBe("quick");
-        const s = run(OPENED, { type: "fieldChanged", field: "defaultSession", value: "persistent" });
+        const s = run(OPENED, { type: "fieldChanged", field: "defaultSession", value: "new" });
         expect(canSaveSettings(s)).toBe(true);
         expect(autoResizeChanged(s)).toBe(false);
         expect(serverSettingsChanged(s)).toBe(false);
-        expect(settingsFromForm(s.form).terminal.defaultSession).toBe("persistent");
+        expect(settingsFromForm(s.form).terminal.defaultSession).toBe("new");
+        const auto = reduceSettingsEditor(s, { type: "fieldChanged", field: "defaultSession", value: "auto" });
+        expect(settingsFromForm(auto.form).terminal.defaultSession).toBe("auto");
         const back = reduceSettingsEditor(s, { type: "fieldChanged", field: "defaultSession", value: "quick" });
         expect(canSaveSettings(back)).toBe(false);
     });
