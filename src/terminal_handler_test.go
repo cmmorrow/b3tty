@@ -327,7 +327,9 @@ func TestLogFirstSessionTiming(t *testing.T) {
 
 		logged := captureLog(func() { ts.logFirstSessionTiming() })
 
-		assert.Empty(t, logged)
+		// Not assert.Empty: the log is shared, so a session an earlier test
+		// left shutting down can still write to it.
+		assert.NotContains(t, logged, "websocket+pty established")
 	})
 
 	t.Run("logs only once even when called multiple times", func(t *testing.T) {
